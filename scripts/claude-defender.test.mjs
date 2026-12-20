@@ -22,6 +22,10 @@ import {
   buildKillswitchPlan,
   buildShellSnippet,
   installShellBlock,
+  findProjectSlot,
+  renderAuditHtml,
+  installClaudeSessionHook,
+  buildSshTunnelArgs,
   testTcp,
   runGate,
   DOH_TEMPLATE,
@@ -222,6 +226,8 @@ test('manifest roundtrip, languageForCountry, computeRiskVerdict, and skill scri
   assert.match(run.stdout, /claude-defender/);
   assert.match(run.stdout, /wizard/);
   assert.match(run.stdout, /shell-init/);
+  assert.match(run.stdout, /install-hook/);
+  assert.match(run.stdout, /tunnel/);
   assert.match(run.stdout, /cleanup/);
   assert.match(run.stdout, /killswitch-plan/);
 });
@@ -302,7 +308,18 @@ test('buildShellSnippet & installShellBlock are idempotent across pwsh and bash/
 
 test('all one-click installer scripts exist and shell scripts use Unix LF line endings', () => {
   const installDir = path.resolve(__dirname, '../install');
-  const expected = ['local-setup.ps1', 'local-setup.sh', 'vm-bootstrap.sh', 'vm-reset-identity.sh', 'vps-bootstrap.sh'];
+  const expected = [
+    'local-setup.ps1',
+    'local-setup.sh',
+    'vm-bootstrap.sh',
+    'vm-reset-identity.sh',
+    'vps-bootstrap.sh',
+    'docker/Dockerfile',
+    'docker/entrypoint.sh',
+    'docker/docker-compose.yml',
+    'docker/docker-launch.sh',
+    'docker/docker-launch.ps1',
+  ];
   for (const name of expected) {
     const full = path.join(installDir, name);
     assert.ok(fs.existsSync(full), `missing installer: ${name}`);
@@ -311,4 +328,64 @@ test('all one-click installer scripts exist and shell scripts use Unix LF line e
       assert.ok(!raw.includes('\r\n'), `${name} must use LF line endings for Linux/macOS`);
     }
   }
+});
+
+test('findProjectSlot walks ancestor directories for .claude-slot', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cd-slot-'));
+  try {
+    const nested = path.join(root, 'packages', 'api', 'src');
+    fs.mkdirSync(nested, { recursive: true });
+    fs.writeFileSync(path.join(root, '.claude-slot'), '# work account\nwork-2\n', 'utf8');
+    const hit = findProjectSlot(nested);
+    assert.equal(hit.slot, 'work-2');
+    assert.equal(hit.file, path.join(root, '.claude-slot'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('renderAuditHtml renders dark dashboard and escapes HTML safely', () => {
+  const html = renderAuditHtml({
+    verdict: 'WARN',
+    score: 85,
+    system: { platform: 'win32', timezone: 'America/New_York', locale: 'en-US', publicIpv6: [] },
+    accounts: [{ slot: 'default', loggedIn: true, userIdHash: 'abcd1234', telemetryDisabled: true, customBaseUrl: false }],
+    browsers: [{ name: 'Chrome', dohSecure: true, profilesChecked: 2, unhardenedWebrtc: [] }],
+    proxies: [{ slot: 'default', ok: true, label: '127.0.0.1:7898', country: 'US', ip: '198.51.100.10', timezone: 'America/New_York', colo: 'IAD', latencyMs: 120 }],
+    findings: [{ level: 'WARN', area: 'test', message: '<script>alert(1)</script>' }],
+    nextActions: ['Run harden'],
+  });
+  assert.match(html, /Claude Defender 安全体检报告/);
+  assert.match(html, /85/);
+  assert.ok(!html.includes('<script>alert(1)</script>'));
+  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+});
+
+test('installClaudeSessionHook preserves existing hooks and is idempotent', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cd-hook-'));
+  try {
+    const file = path.join(tmp, 'settings.json');
+    fs.writeFileSync(file, JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'echo ok' }] }] } }), 'utf8');
+    const dry = installClaudeSessionHook(tmp, { slot: '2', scriptPath: '/opt/cd.mjs', dryRun: true });
+    assert.equal(dry.status, 'would-install');
+    const r1 = installClaudeSessionHook(tmp, { slot: '2', scriptPath: '/opt/cd.mjs', dryRun: false });
+    assert.equal(r1.status, 'installed');
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(saved.hooks.PreToolUse.length, 1);
+    assert.equal(saved.hooks.SessionStart.length, 1);
+    assert.match(saved.hooks.SessionStart[0].hooks[0].command, /session-guard --slot 2/);
+    const r2 = installClaudeSessionHook(tmp, { slot: '2', scriptPath: '/opt/cd.mjs', dryRun: false });
+    assert.equal(r2.status, 'already-installed');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('buildSshTunnelArgs produces safe dynamic SOCKS5 tunnel flags', () => {
+  const args = buildSshTunnelArgs({ host: 'ubuntu@203.0.113.10', port: 7901, sshPort: 2222, key: '~/.ssh/id_ed25519' });
+  assert.ok(args.includes('-N'));
+  assert.ok(args.includes('127.0.0.1:7901'));
+  assert.ok(args.includes('2222'));
+  assert.ok(args.includes('ExitOnForwardFailure=yes'));
+  assert.equal(args.at(-1), 'ubuntu@203.0.113.10');
 });

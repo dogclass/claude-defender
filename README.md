@@ -14,7 +14,7 @@
   <img alt="Node.js 18+" src="https://img.shields.io/badge/Node.js-18%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white" />
   <img alt="Zero Dependencies" src="https://img.shields.io/badge/Dependencies-0-0EA5E9?style=flat-square" />
   <img alt="Agent Skill Ready" src="https://img.shields.io/badge/Agent%20Skill-Ready-8B5CF6?style=flat-square" />
-  <img alt="3 Isolation Modes" src="https://img.shields.io/badge/Modes-Local%20%7C%20VM%20%7C%20VPS-F59E0B?style=flat-square" />
+  <img alt="3 Isolation Modes" src="https://img.shields.io/badge/Modes-Local%20%7C%20Docker%20%7C%20VM%20%7C%20VPS-F59E0B?style=flat-square" />
 </p>
 
 <p>
@@ -22,6 +22,7 @@
   <img alt="Windows" src="https://img.shields.io/badge/Windows-0078D4?style=flat-square&logo=windows&logoColor=white" />
   <img alt="macOS" src="https://img.shields.io/badge/macOS-000000?style=flat-square&logo=apple&logoColor=white" />
   <img alt="Linux" src="https://img.shields.io/badge/Linux-334155?style=flat-square&logo=linux&logoColor=white" />
+  <img alt="Docker" src="https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white" />
 </p>
 
 <p>
@@ -73,11 +74,19 @@
 | **需要 24/7 后台无人值守、手机随时远控、或想要纯海外原生环境** | 🅲 **海外独立 VPS / 远端开发机** | 本机 0 开销 | ⭐⭐⭐⭐⭐ | VPS 内跑 `sudo bash install/vps-bootstrap.sh` |
 
 > [!TIP]
-> **完全不想敲任何配置命令？** 安装为 Agent Skill，直接把任务交给你的 AI 助手：
+> **完全不想敲任何配置命令？** 一行安装为 Agent Skill，支持主流 AI 编码助手：
 > ```bash
+> # Claude Code / Antigravity / Codex / Cursor 通用标准安装
 > npx skills add dogclass/claude-defender
 > ```
-> 然后直接对 AI 说：*「用 claude-defender 体检我的电脑，并帮我按最适合的模式配好防封环境」*。
+> <details>
+> <summary>📦 查看各 AI 工具免插件 / 手动加载方式（Antigravity · Claude Code · Codex · Cursor）</summary>
+>
+> - **Antigravity / Claude Code / Codex**：将本仓库 `skills/claude-defender/` 复制到 `~/.agents/skills/claude-defender/`（或 `~/.claude/skills/claude-defender/`）即可自动发现触发。
+> - **Cursor**：将 `skills/claude-defender/SKILL.md` 与 `scripts/` 放入项目 `.cursor/skills/claude-defender/`，或直接 `@skills/claude-defender/SKILL.md` 引用。
+> - **安装后直接对 AI 说**：*「用 claude-defender 体检我的电脑，并帮我按最适合的模式配好防封环境」*。
+>
+> </details>
 
 ---
 
@@ -135,22 +144,42 @@ bash install/local-setup.sh --proxies ./proxies.txt
 #### 第 3 步：导入 Clash 并开始日常使用
 1. 将生成的 `~/.claude-defender/Script.js` 粘贴到 **Clash Verge Rev → 订阅 → 右键「全局扩展脚本」**，保存并重启核心。
 2. 如需加固主 Chrome / Edge 的 DoH 与 WebRTC，彻底关闭浏览器后执行一次：`node scripts/claude-defender.mjs harden --browser`。
-3. 重新打开终端，直接用一键快捷命令日常切换：
+3. 重新打开终端，直接用一键快捷命令日常切换（支持**按项目目录自动选号** + **防手滑哨兵 Hook**）：
    ```bash
-   claude-audit      # 一键体检（出口 IP / 时区 / IPv6 / DoH / 防撞检测）
-   claude-web 2      # 过严格门禁 + 自动对齐时区语言，打开账号 2 独立隔离 Chrome
-   claude2           # 过严格门禁 + 独立配置目录，启动账号 2 专属 Claude Code
+   claude-audit              # 一键体检（加 --html --open 生成暗色可视化体检仪表盘！）
+   claude-web 2              # 过严格门禁 + 自动对齐时区语言，打开账号 2 独立隔离 Chrome
+   claude2                   # 过严格门禁 + 独立配置目录，启动账号 2 专属 Claude Code
+   claude-auto               # 自动读取当前目录/父目录 .claude-slot，走到哪切到哪绝不串号
+   ```
+4. **推荐开启防手滑哨兵 Hook**（就算忘了敲 `claude2` 直接敲原生 `claude`，会话启动瞬间也会自动报警）：
+   ```bash
+   node scripts/claude-defender.mjs install-hook --apply
    ```
 
 📖 完整架构与调度面板集成见 [architecture-routes.md](skills/claude-defender/references/architecture-routes.md)。
 
 ---
 
-### 🅱️ 模式 B：轻量化虚拟机 / Cage 模式（Linux 客机一键初始化 + 防撞克隆）
+### 🅱️ 模式 B：轻量化虚拟机 / Docker 隔离舱（二选一）
 
-> 适用：宿主机环境复杂或曾多次连坐风控，需要 **OS 级网络栈 + 设备指纹 + 文件系统** 彻底隔离。支持 Hyper-V / VMware / VirtualBox / UTM / Parallels / OrbStack / KVM 下的 Ubuntu / Debian 客机。
+> 适用：宿主机环境复杂或曾多次连坐风控，需要 **容器级或 OS 级** 彻底隔离。
 
-#### 1. 在新建的 Ubuntu / Debian 虚拟机内一键装配
+#### B1 · 轻量 Docker 一机多开隔离舱（最轻，已装 Docker / OrbStack 推荐）
+每容器随机主机名 + 独立配置卷 + 禁 IPv6 + 仅挂载单项目目录 + 启动强制过 Fail-Closed 门禁：
+
+```bash
+# macOS / Linux 一键启动账号 2 隔离舱（加 --dry-run 可预演）
+bash install/docker/docker-launch.sh --slot 2 --proxy http://host.docker.internal:7901 --project /path/to/app
+
+# Windows PowerShell 一键启动账号 2 隔离舱
+powershell -ExecutionPolicy Bypass -File install\docker\docker-launch.ps1 -Slot 2 -Proxy http://host.docker.internal:7901 -ProjectDir C:\my-app
+
+# 或使用 docker-compose 一机多开
+docker compose -f install/docker/docker-compose.yml run --rm slot-1
+docker compose -f install/docker/docker-compose.yml run --rm slot-2
+```
+
+#### B2 · 完整 Linux 虚拟机一键初始化（Hyper-V / VMware / UTM / KVM）
 
 ```bash
 # 先预演确认将执行的全部系统操作（不修改系统）
@@ -197,6 +226,13 @@ sudo bash install/vps-bootstrap.sh --mode isp --proxy http://127.0.0.1:7898 --en
 4. 🧱 自动安装 Node.js 20+、`tmux`、`git`、可选 `@anthropic-ai/claude-code`。
 5. 🔒 安全启用 UFW 入站拦截（先放行当前 SSH 端口，绝不断连）。
 6. 🔑 输出可直接粘贴到本机 `~/.ssh/config` 的心跳保活配置，配合 **VS Code Remote-SSH + `tmux`** 断网续跑。
+
+#### 2. 极简彩蛋：只有海外 VPS、不想装 Clash？一键 SSH 隧道模式
+
+```bash
+# 在本地一键拉起 SOCKS5 动态隧道并自动绑定到 default 槽位，直接配合 gate / browser / run 使用
+node scripts/claude-defender.mjs tunnel --host ubuntu@<你的VPS地址> --port 7898 --slot default --save-manifest
+```
 
 📖 完整选型、4 核 8G Windows RDP 方案与 Tailscale 移动端远控见 [vps-remote-guide.md](skills/claude-defender/references/vps-remote-guide.md)。
 
@@ -283,8 +319,9 @@ flowchart LR
 | :--- | :--- | :--- | :---: |
 | [install/local-setup.ps1](install/local-setup.ps1) | 🅰️ 路线 A · Windows | 测环境 → 生成 Clash 脚本 → 关遥测 → 装 PowerShell 快捷命令 → 体检 | `-DryRun` |
 | [install/local-setup.sh](install/local-setup.sh) | 🅰️ 路线 A · macOS / Linux | 测环境 → 生成 Clash 脚本 → 关遥测 → 装 Bash/Zsh 快捷命令 → 体检 | `--dry-run` |
-| [install/vm-bootstrap.sh](install/vm-bootstrap.sh) | 🅱️ 路线 B · Linux 客机 | 装 Node/tmux → 对齐时区 → 禁 IPv6 → 可选 UFW Kill-Switch → 绑槽位 → 门禁验收 | `--dry-run` |
-| [install/vm-reset-identity.sh](install/vm-reset-identity.sh) | 🅱️ 路线 B · 克隆 VM | 重置 `machine-id` / SSH Host Keys / 主机名 + 归档残留 `.claude*` 防撞指纹 | `--dry-run` |
+| [install/docker/](install/docker/docker-compose.yml) | 🅱️ 路线 B1 · Docker 隔离舱 | 随机主机名 + 独立卷 + 禁 IPv6 + Fail-Closed 入口门禁，一机多开（含 `.ps1`/`.sh` 启动器） | `--dry-run` |
+| [install/vm-bootstrap.sh](install/vm-bootstrap.sh) | 🅱️ 路线 B2 · Linux 客机 | 装 Node/tmux → 对齐时区 → 禁 IPv6 → 可选 UFW Kill-Switch → 绑槽位 → 门禁验收 | `--dry-run` |
+| [install/vm-reset-identity.sh](install/vm-reset-identity.sh) | 🅱️ 路线 B2 · 克隆 VM | 重置 `machine-id` / SSH Host Keys / 主机名 + 归档残留 `.claude*` 防撞指纹 | `--dry-run` |
 | [install/vps-bootstrap.sh](install/vps-bootstrap.sh) | 🅲 路线 C · 海外 VPS | 测出口 IP → 自动补 4G Swap 防 OOM → 禁 IPv6 → 对齐时区 → 安全 UFW → 生成 SSH 保活 | `--dry-run` |
 
 ### 核心 CLI 子命令（`node scripts/claude-defender.mjs <子命令>`）
@@ -292,15 +329,17 @@ flowchart LR
 | 子命令 | 核心参数 | 作用 |
 | :--- | :--- | :--- |
 | `wizard` | （交互式无参数） | 新手一键向导：自动体检 + 引导配置 路线 A / 路线 B / 路线 C |
-| `audit` | `[--ports ...] [--json]` | 本机全项体检：时区、IPv6、Shell 冲突变量、`userID` 串号、遥测、浏览器 DoH/WebRTC、端口实测与评分 |
+| `audit` | `[--ports ...] [--json] [--html [file]] [--open]` | 本机全项体检 + **生成高颜值暗色单文件 HTML 体检仪表盘** |
 | `probe` | `--proxy <url1,url2> [--json]` | 经代理实测真实出口 IP、国家、时区、Cloudflare PoP 与跨端口撞 IP 检测 |
 | `gate` | `--proxy <url> [--peers <urls>] [--require-tz-match] [--json]` | 证据门禁闸门：通过返回退出码 `0`，失败/证据不足返回 `1`，撞 IP 返回 `2` |
 | `clash` | `--in <file> --out <Script.js> [--start-port 7898] [--save-manifest]` | 生成 Clash Verge Rev / Mihomo 防封全局扩展脚本（含 `IP-CIDR6,::/0,REJECT`）并保存槽位清单 |
 | `slots` | `list \| set --slot <名> --proxy <url> [--tz <IANA>] \| remove --slot <名>` | 管理本机 `~/.claude-defender/accounts.json` 账号端口清单 |
-| `shell-init` | `[--shell pwsh\|bash\|zsh] [--slots ...] [--apply]` | 幂等生成或写入 `claude1..N` / `claude-web` / `claude-audit` / `claude-gate` 快捷命令 |
+| `shell-init` | `[--shell pwsh\|bash\|zsh] [--slots ...] [--apply]` | 幂等写入 `claude1..N` / `claude-auto` / `claude-web` / `claude-audit` / `claude-gate` 快捷命令 |
 | `harden` | `[--accounts ...] [--browser] [--dry-run]` | 一键关闭 Claude CLI 遥测（自动备份），可选加固 Chrome/Edge 全部 Profile 的 DoH 与 WebRTC |
-| `browser` | `--slot <名> [--proxy <url>] [--strict] [--auto-tz] [--url <地址>]` | 启动独立 `--user-data-dir` 隔离 Chrome，自动防 DoH/WebRTC/本地 DNS 泄露与对齐语言时区 |
-| `run` | `--slot <名> [--proxy <url>] [--tool claude\|codex] [--strict] [--auto-tz] -- [参数]` | Fail-Closed 启动隔离 Claude Code / Codex，自动注入 `CLAUDE_CONFIG_DIR` 与防遥测变量 |
+| `install-hook` | `[--accounts ...] [--dry-run \| --apply]` | 向 `~/.claude*/settings.json` 安装原生 `SessionStart` 防泄露哨兵 Hook（防手滑裸连/串号） |
+| `tunnel` | `--host user@vps [--port 7898] [--slot default] [--save-manifest]` | 无 Clash 极简 SSH 动态 SOCKS5 隧道，直连海外 VPS 并自动绑定槽位 |
+| `browser` | `[--slot <名>] [--proxy <url>] [--strict] [--auto-tz] [--url <地址>]` | 启动独立 `--user-data-dir` 隔离 Chrome（自动识别目录 `.claude-slot`） |
+| `run` | `[--slot <名>] [--proxy <url>] [--tool claude\|codex] [--strict] [--auto-tz]` | Fail-Closed 启动隔离 Claude Code / Codex（自动识别目录 `.claude-slot`） |
 | `cleanup` | `--slot <名> [--dry-run \| --apply] [--allow-default]` | 废弃/被封槽位安全清理（默认只读预演，归档至 `~/.claude-defender/archive/`，100% 可逆） |
 | `killswitch-plan` | `[--os win\|mac\|linux] [--proxy-port 7898] [--json]` | 只读生成适配三平台的「禁用公网 IPv6 + 防火墙防直连 Kill-Switch + 一键回滚」命令清单 |
 
@@ -380,8 +419,14 @@ claude-defender/
 ├── install/                                  # 三大模式小白一键装配脚本
 │   ├── local-setup.ps1                       # 路线 A · Windows 一键装配
 │   ├── local-setup.sh                        # 路线 A · macOS / Linux 一键装配
-│   ├── vm-bootstrap.sh                       # 路线 B · 轻量化 Linux 虚拟机一键初始化
-│   ├── vm-reset-identity.sh                  # 路线 B · 克隆 VM 防撞指纹一键重置
+│   ├── docker/                               # 路线 B1 · Docker 轻量一机多开隔离舱
+│   │   ├── Dockerfile
+│   │   ├── entrypoint.sh
+│   │   ├── docker-compose.yml
+│   │   ├── docker-launch.ps1
+│   │   └── docker-launch.sh
+│   ├── vm-bootstrap.sh                       # 路线 B2 · 轻量化 Linux 虚拟机一键初始化
+│   ├── vm-reset-identity.sh                  # 路线 B2 · 克隆 VM 防撞指纹一键重置
 │   └── vps-bootstrap.sh                      # 路线 C · 海外独立 VPS 一键装配
 ├── scripts/
 │   ├── claude-defender.mjs                   # 跨平台核心 CLI（零依赖，Node 18+）
@@ -417,7 +462,10 @@ node --test scripts/claude-defender.test.mjs
 本项目在多账号长期实战基础上，吸收并致敬以下优秀社区项目的防护理念：
 
 - **[Claude-Guardian](https://github.com/Claude-Guardian/Claude-Guardian)** — 四维交互式评估、分级授权机制、账号/支付底线与多路线架构决策思想。
-- **[Claude-Cage](https://github.com/Lee-xeo/Claude-Cage)** — 证据门禁 Fail-Closed（检查失败或证据不完整时阻止放行）、代理 IP 自动同步时区/语言及全链路隔离理念。
+- **[Claude-Cage](https://github.com/Lee-xeo/Claude-Cage)** — 证据门禁 Fail-Closed、代理 IP 自动同步时区/语言及全链路隔离理念。
+- **[GoldCage](https://github.com/jidouqie/goldcage)** — Docker 轻量隔离舱一机多开与每容器独立身份理念。
+- **[claude-swap](https://github.com/realiti4/claude-swap)** & **[cprof](https://github.com/dcotelo/cprof)** — 多账号流畅切换与按项目目录自动绑定槽位思路。
+- **[Claude-Shield](https://github.com/CACEB001/Claude-Shield)** / **[CLAUDE-SHIELD](https://github.com/newtv-ai/CLAUDE-SHIELD)** / **[Claude-anti-ban](https://github.com/Fishason/Claude-anti-ban)** / **[Claudeasy](https://github.com/Pluviobyte/claudeasy)** — 会话防泄露哨兵、可视化体检面板、无 Clash SSH 隧道与 24h 风控观察期实践。
 - **[Loop（回环）](https://github.com/dogclass/loop)** — 多账号独立端口绑定与防串号工程实践。
 
 ---

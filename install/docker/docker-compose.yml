@@ -1,0 +1,54 @@
+# Claude Defender — Docker 一机多开轻量隔离模板
+# 用法（在仓库根目录执行）：
+#   docker compose -f install/docker/docker-compose.yml run --rm slot-1
+#   docker compose -f install/docker/docker-compose.yml run --rm slot-2
+# 注意：宿主机 Clash 需在对应端口允许来自容器网关的访问（或将 listen 改为 0.0.0.0 并用防火墙限制仅 Docker 网段）
+
+services:
+  slot-1:
+    build:
+      context: ../..
+      dockerfile: install/docker/Dockerfile
+    hostname: dev-cell-01
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=1
+      - net.ipv6.conf.default.disable_ipv6=1
+    environment:
+      CLAUDE_SLOT: "default"
+      TZ: "America/New_York"
+      HTTP_PROXY: "${SLOT1_PROXY:-http://host.docker.internal:7898}"
+      HTTPS_PROXY: "${SLOT1_PROXY:-http://host.docker.internal:7898}"
+      ALL_PROXY: "${SLOT1_PROXY:-http://host.docker.internal:7898}"
+    volumes:
+      - claude_slot1_home:/home/claude/.claude
+      - "${PROJECT_DIR:-.}:/workspace"
+    stdin_open: true
+    tty: true
+
+  slot-2:
+    build:
+      context: ../..
+      dockerfile: install/docker/Dockerfile
+    hostname: dev-cell-02
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=1
+      - net.ipv6.conf.default.disable_ipv6=1
+    environment:
+      CLAUDE_SLOT: "2"
+      TZ: "America/New_York"
+      HTTP_PROXY: "${SLOT2_PROXY:-http://host.docker.internal:7901}"
+      HTTPS_PROXY: "${SLOT2_PROXY:-http://host.docker.internal:7901}"
+      ALL_PROXY: "${SLOT2_PROXY:-http://host.docker.internal:7901}"
+    volumes:
+      - claude_slot2_home:/home/claude/.claude
+      - "${PROJECT_DIR:-.}:/workspace"
+    stdin_open: true
+    tty: true
+
+volumes:
+  claude_slot1_home:
+  claude_slot2_home:

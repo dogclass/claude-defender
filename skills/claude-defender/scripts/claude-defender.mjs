@@ -929,6 +929,16 @@ async function cmdAudit(flags) {
     return;
   }
 
+  if (flags.html) {
+    const outPath = typeof flags.html === 'string'
+      ? path.resolve(flags.html)
+      : path.join(os.homedir(), '.claude-defender', 'audit-report.html');
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, renderAuditHtml(report), 'utf8');
+    console.log(`✅ 已生成可视化 HTML 体检报告：${outPath}`);
+    if (flags.open) openFileInBrowser(outPath);
+  }
+
   console.log(`=== 体检结论：${summary.verdict}（安全分 ${summary.score}/100 | 阻断项 ${summary.blockCount} | 警告项 ${summary.warnCount}）===`);
   console.log('\n[1] 系统时区 / 语言 / 公网 IPv6');
   console.log(`  时区: ${tz}  |  语言: ${locale}`);
@@ -1108,6 +1118,31 @@ function cmdHarden(flags) {
   }
 }
 
+export function findProjectSlot(startDir = process.cwd()) {
+  let dir = path.resolve(startDir);
+  for (let depth = 0; depth < 32; depth++) {
+    const candidate = path.join(dir, '.claude-slot');
+    if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
+      const firstLine = fs.readFileSync(candidate, 'utf8')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => l && !l.startsWith('#'));
+      if (firstLine) return { slot: safeSlot(firstLine), file: candidate };
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+function resolveEffectiveSlot(flags) {
+  if (flags.slot) return { slot: safeSlot(flags.slot), source: 'flag' };
+  const auto = findProjectSlot(flags.cwd || process.cwd());
+  if (auto) return { slot: auto.slot, source: auto.file };
+  return { slot: 'default', source: 'default' };
+}
+
 function resolveSlotProxyAndPeers(slot, explicitProxy, manifestPath) {
   const mf = loadManifest(manifestPath);
   const entry = mf.slots[slot] || {};
@@ -1119,7 +1154,11 @@ function resolveSlotProxyAndPeers(slot, explicitProxy, manifestPath) {
 }
 
 async function cmdBrowser(flags) {
-  const slot = safeSlot(flags.slot || 'default');
+  const resolved = resolveEffectiveSlot(flags);
+  const slot = resolved.slot;
+  if (resolved.source !== 'flag' && resolved.source !== 'default') {
+    console.log(`[claude-defender] 命中目录绑定 ${resolved.source} → 账号 [${slot}]`);
+  }
   const { proxy, peers, savedTz } = resolveSlotProxyAndPeers(slot, flags.proxy, flags.manifest || defaultManifestPath());
   const url = String(flags.url || 'https://claude.ai').trim();
   let pInfo = null, detectedTz = String(flags.tz || savedTz || '').trim(), acceptLang = '';
@@ -1168,7 +1207,11 @@ async function cmdBrowser(flags) {
 async function cmdRun(flags, rest) {
   const tool = String(flags.tool || 'claude').toLowerCase();
   if (!['claude', 'codex'].includes(tool)) die('--tool 仅支持 claude 或 codex');
-  const slot = safeSlot(flags.slot || 'default');
+  const resolved = resolveEffectiveSlot(flags);
+  const slot = resolved.slot;
+  if (resolved.source !== 'flag' && resolved.source !== 'default') {
+    console.log(`[claude-defender] 命中目录绑定 ${resolved.source} → 账号 [${slot}]`);
+  }
   const { proxy, peers, savedTz } = resolveSlotProxyAndPeers(slot, flags.proxy, flags.manifest || defaultManifestPath());
   if (!proxy) die(`账号 [${slot}] 未绑定代理：请传 --proxy <url> 或先用 slots set 写入清单（Fail-Closed 模式）`);
 
@@ -1367,7 +1410,8 @@ export function buildShellSnippet({ shell = 'bash', scriptPath = '', slots = ['d
       lines.push(`function ${fn} { node $script:ClaudeDefenderCli run --slot ${slot} --strict --auto-tz --tool claude -- @args }`);
     }
     lines.push(
-      `function claude-web { param([string]$Slot = 'default') node $script:ClaudeDefenderCli browser --slot $Slot --strict --auto-tz }`,
+      `function claude-auto { node $script:ClaudeDefenderCli run --strict --auto-tz --tool claude -- @args }`,
+      `function claude-web { param([string]$Slot = '') if ($Slot) { node $script:ClaudeDefenderCli browser --slot $Slot --strict --auto-tz } else { node $script:ClaudeDefenderCli browser --strict --auto-tz } }`,
       `function claude-audit { node $script:ClaudeDefenderCli audit @args }`,
       `function claude-gate { param([string]$Proxy = 'http://127.0.0.1:7898') node $script:ClaudeDefenderCli gate --proxy $Proxy @args }`,
       SHELL_MARK_END,
@@ -1384,7 +1428,8 @@ export function buildShellSnippet({ shell = 'bash', scriptPath = '', slots = ['d
     lines.push(`alias ${fn}='node "$CLAUDE_DEFENDER_CLI" run --slot ${slot} --strict --auto-tz --tool claude --'`);
   }
   lines.push(
-    `claude-web() { node "$CLAUDE_DEFENDER_CLI" browser --slot "\${1:-default}" --strict --auto-tz; }`,
+    `alias claude-auto='node "$CLAUDE_DEFENDER_CLI" run --strict --auto-tz --tool claude --'`,
+    `claude-web() { if [ -n "\${1:-}" ]; then node "$CLAUDE_DEFENDER_CLI" browser --slot "$1" --strict --auto-tz; else node "$CLAUDE_DEFENDER_CLI" browser --strict --auto-tz; fi; }`,
     `alias claude-audit='node "$CLAUDE_DEFENDER_CLI" audit'`,
     `claude-gate() { node "$CLAUDE_DEFENDER_CLI" gate --proxy "\${1:-http://127.0.0.1:7898}"; }`,
     SHELL_MARK_END,
@@ -1535,20 +1580,262 @@ async function cmdWizard() {
   }
 }
 
+// ---------------------------------------------------------------- 7. HTML dashboard, SessionStart hook & zero-Clash SSH tunnel
+function escHtml(v) {
+  return String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function openFileInBrowser(filePath) {
+  try {
+    if (process.platform === 'win32') {
+      spawn('cmd', ['/c', 'start', '', filePath], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    } else if (process.platform === 'darwin') {
+      spawn('open', [filePath], { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      spawn('xdg-open', [filePath], { detached: true, stdio: 'ignore' }).unref();
+    }
+  } catch { /* optional auto-open */ }
+}
+
+export function renderAuditHtml(report) {
+  const verdict = report.verdict || 'WARN';
+  const score = Number(report.score ?? 0);
+  const accent = verdict === 'PASS' ? '#10B981' : (verdict === 'WARN' ? '#F59E0B' : '#EF4444');
+  const radius = 52;
+  const circ = 2 * Math.PI * radius;
+  const dashOffset = (circ * (1 - Math.max(0, Math.min(100, score)) / 100)).toFixed(1);
+  const ts = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+
+  const accountRows = (report.accounts || []).length
+    ? report.accounts.map((a) => `<tr>
+        <td><code>${escHtml(a.slot)}</code></td>
+        <td>${a.loggedIn ? '<span class="pill ok">已登录</span>' : '<span class="pill muted">未登录</span>'}</td>
+        <td><code>${escHtml(a.userIdHash)}</code></td>
+        <td>${a.telemetryDisabled ? '<span class="pill ok">已关闭</span>' : '<span class="pill warn">未关闭</span>'}</td>
+        <td>${a.customBaseUrl ? '<span class="pill warn">自定义</span>' : '<span class="pill ok">官方</span>'}</td>
+      </tr>`).join('')
+    : '<tr><td colspan="5" class="muted">未发现 ~/.claude* 目录</td></tr>';
+
+  const browserRows = (report.browsers || []).length
+    ? report.browsers.map((b) => `<tr>
+        <td><b>${escHtml(b.name)}</b></td>
+        <td>${b.dohSecure ? '<span class="pill ok">Secure DoH</span>' : '<span class="pill warn">未开启</span>'}</td>
+        <td>${(b.unhardenedWebrtc || []).length === 0 ? `<span class="pill ok">全部 ${escHtml(b.profilesChecked)} 个配置已加固</span>` : `<span class="pill warn">未加固: ${escHtml(b.unhardenedWebrtc.join(', '))}</span>`}</td>
+      </tr>`).join('')
+    : '<tr><td colspan="3" class="muted">未发现主流浏览器配置</td></tr>';
+
+  const proxyRows = (report.proxies || []).length
+    ? report.proxies.map((p) => {
+        if (!p.ok) {
+          return `<tr><td><code>${escHtml(p.slot)}</code></td><td><code>${escHtml(p.label)}</code></td><td colspan="4"><span class="pill bad">离线 / 失败：${escHtml(p.error)}</span></td></tr>`;
+        }
+        return `<tr>
+          <td><code>${escHtml(p.slot)}</code></td>
+          <td><code>${escHtml(p.label)}</code></td>
+          <td>${p.regionWarn ? `<span class="pill bad">${escHtml(p.regionWarn)}</span>` : `<span class="pill ok">${escHtml(p.country || '??')}</span>`} <code>${escHtml(p.ip)}</code></td>
+          <td><code>${escHtml(p.timezone || '-')}</code></td>
+          <td><code>${escHtml(p.colo || '-')}</code></td>
+          <td>${escHtml(p.latencyMs)}ms</td>
+        </tr>`;
+      }).join('')
+    : '<tr><td colspan="6" class="muted">未传入 --ports 且本地清单暂无代理配置</td></tr>';
+
+  const findingItems = (report.findings || []).length
+    ? report.findings.map((f) => `<li class="finding ${f.level === 'BLOCK' ? 'bad' : 'warn'}"><b>[${escHtml(f.level)} · ${escHtml(f.area)}]</b> ${escHtml(f.message)}</li>`).join('')
+    : '<li class="finding ok"><b>[PASS]</b> 未检测到风险项，当前多账号防封环境状态优秀！</li>';
+
+  const actionItems = (report.nextActions || []).length
+    ? `<ul>${report.nextActions.map((a) => `<li>${escHtml(a)}</li>`).join('')}</ul>`
+    : '<p class="muted">无需额外修复动作。</p>';
+
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Claude Defender · 安全体检报告 (${escHtml(verdict)} ${score}/100)</title>
+<style>
+  :root { --bg:#0B1020; --card:#121A30; --border:#233154; --text:#E5ECFF; --muted:#94A3B8; --accent:${accent}; --coral:#E8956B; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:radial-gradient(circle at 15% 10%,#172546 0%,#0B1020 55%); color:var(--text); padding:28px 18px; }
+  .wrap { max-width:980px; margin:0 auto; }
+  .hero { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:20px; background:linear-gradient(135deg,rgba(24,36,68,.92),rgba(15,23,42,.95)); border:1px solid var(--border); border-radius:18px; padding:24px 28px; box-shadow:0 20px 50px rgba(0,0,0,.35); }
+  .brand h1 { margin:0 0 6px; font-size:26px; letter-spacing:.3px; }
+  .brand p { margin:0; color:var(--muted); font-size:13px; }
+  .verdict { display:inline-block; margin-top:12px; padding:5px 14px; border-radius:999px; font-weight:700; font-size:13px; background:color-mix(in srgb,var(--accent) 18%,transparent); color:var(--accent); border:1px solid color-mix(in srgb,var(--accent) 55%,transparent); }
+  .gauge { position:relative; width:126px; height:126px; display:flex; align-items:center; justify-content:center; }
+  .gauge svg { transform:rotate(-90deg); }
+  .gauge .num { position:absolute; text-align:center; }
+  .gauge .num b { display:block; font-size:30px; color:var(--accent); line-height:1; }
+  .gauge .num span { font-size:11px; color:var(--muted); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; margin-top:18px; }
+  .stat { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px 18px; }
+  .stat label { display:block; color:var(--muted); font-size:12px; margin-bottom:6px; }
+  .stat strong { font-size:16px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:18px 20px; margin-top:18px; }
+  .card h2 { margin:0 0 12px; font-size:16px; color:#F8FAFC; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { text-align:left; padding:9px 10px; border-bottom:1px solid rgba(35,49,84,.65); }
+  th { color:var(--muted); font-weight:600; font-size:12px; }
+  code { background:rgba(255,255,255,.06); padding:2px 6px; border-radius:6px; font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:12px; }
+  .pill { display:inline-block; padding:2px 9px; border-radius:999px; font-size:12px; font-weight:600; }
+  .pill.ok { background:rgba(16,185,129,.16); color:#34D399; }
+  .pill.warn { background:rgba(245,158,11,.16); color:#FBBF24; }
+  .pill.bad { background:rgba(239,68,68,.18); color:#F87171; }
+  .pill.muted { background:rgba(148,163,184,.14); color:#94A3B8; }
+  .muted { color:var(--muted); }
+  ul.findings { list-style:none; padding:0; margin:0; display:grid; gap:8px; }
+  .finding { padding:10px 12px; border-radius:10px; font-size:13px; border:1px solid var(--border); }
+  .finding.ok { background:rgba(16,185,129,.1); border-color:rgba(16,185,129,.35); }
+  .finding.warn { background:rgba(245,158,11,.1); border-color:rgba(245,158,11,.35); }
+  .finding.bad { background:rgba(239,68,68,.12); border-color:rgba(239,68,68,.4); }
+  footer { margin-top:22px; text-align:center; color:var(--muted); font-size:12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <div class="brand">
+      <h1>🛡️ Claude Defender 安全体检报告</h1>
+      <p>生成时间：${escHtml(ts)} · 平台：${escHtml(report.system?.platform || process.platform)} · 零依赖本地离线生成</p>
+      <div class="verdict">结论：${escHtml(verdict)}</div>
+    </div>
+    <div class="gauge">
+      <svg width="126" height="126"><circle cx="63" cy="63" r="${radius}" fill="none" stroke="#1E293B" stroke-width="10"/><circle cx="63" cy="63" r="${radius}" fill="none" stroke="${accent}" stroke-width="10" stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOffset}"/></svg>
+      <div class="num"><b>${score}</b><span>/ 100</span></div>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="stat"><label>系统时区</label><strong>${escHtml(report.system?.timezone || '-')}</strong></div>
+    <div class="stat"><label>系统语言</label><strong>${escHtml(report.system?.locale || '-')}</strong></div>
+    <div class="stat"><label>公网 IPv6 泄露</label><strong>${(report.system?.publicIpv6 || []).length ? '<span class="pill bad">存在泄露</span>' : '<span class="pill ok">0 泄露</span>'}</strong></div>
+    <div class="stat"><label>Claude Desktop 混用</label><strong>${report.system?.claudeDesktopDetected ? '<span class="pill warn">已检测到目录</span>' : '<span class="pill ok">未检测到</span>'}</strong></div>
+  </div>
+
+  <div class="card"><h2>👤 Claude 账号目录隔离 &amp; 防遥测</h2><table><thead><tr><th>槽位</th><th>登录态</th><th>userID 摘要</th><th>遥测状态</th><th>接口渠道</th></tr></thead><tbody>${accountRows}</tbody></table></div>
+  <div class="card"><h2>🌐 浏览器安全 DNS (DoH) &amp; WebRTC</h2><table><thead><tr><th>浏览器</th><th>DoH</th><th>WebRTC 加固</th></tr></thead><tbody>${browserRows}</tbody></table></div>
+  <div class="card"><h2>🧭 独立代理端口出口实测</h2><table><thead><tr><th>槽位</th><th>代理</th><th>国家 &amp; 出口 IP</th><th>出口时区</th><th>CF 节点</th><th>延迟</th></tr></thead><tbody>${proxyRows}</tbody></table></div>
+  <div class="card"><h2>🔎 风险项检测</h2><ul class="findings">${findingItems}</ul></div>
+  <div class="card"><h2>🚀 建议修复动作</h2>${actionItems}</div>
+  <footer>Generated locally by Claude Defender (github.com/dogclass/claude-defender) · No data leaves your machine</footer>
+</div>
+</body>
+</html>`;
+}
+
+export function installClaudeSessionHook(dir, { slot = 'default', scriptPath = '', dryRun = false } = {}) {
+  const cli = scriptPath || fileURLToPath(import.meta.url);
+  const file = path.join(dir, 'settings.json');
+  const prev = readJsonSafe(file, {}) || {};
+  const cmd = `node "${cli}" session-guard --slot ${safeSlot(slot)}`;
+  const hooks = (prev.hooks && typeof prev.hooks === 'object') ? { ...prev.hooks } : {};
+  const list = Array.isArray(hooks.SessionStart) ? [...hooks.SessionStart] : [];
+  const already = list.some((entry) =>
+    Array.isArray(entry?.hooks) && entry.hooks.some((h) => typeof h?.command === 'string' && h.command.includes('session-guard'))
+  );
+  if (already) return { file, status: 'already-installed', command: cmd };
+  if (dryRun) return { file, status: 'would-install', command: cmd };
+  list.push({ hooks: [{ type: 'command', command: cmd }] });
+  hooks.SessionStart = list;
+  if (fs.existsSync(file)) fs.copyFileSync(file, `${file}.bak-${Date.now()}`);
+  writeJsonAtomic(file, { ...prev, hooks }, true);
+  return { file, status: 'installed', command: cmd };
+}
+
+function cmdInstallHook(flags) {
+  const dryRun = !Boolean(flags.apply) || Boolean(flags['dry-run']);
+  const filter = flags.accounts ? new Set(String(flags.accounts).split(',').map((s) => s.trim()).filter(Boolean)) : null;
+  const slots = discoverClaudeSlots().filter((s) => !filter || filter.has(s.slot));
+  console.log(`=== 安装 Claude Code SessionStart 防泄露哨兵 Hook${dryRun ? '（只读预演，加 --apply 生效）' : ''} ===`);
+  if (!slots.length) { console.log('  （未发现匹配的 ~/.claude* 目录）'); return; }
+  for (const s of slots) {
+    const res = installClaudeSessionHook(s.dir, { slot: s.slot, dryRun });
+    console.log(`  [${s.slot}] ${res.status} → ${res.file}`);
+  }
+}
+
+function cmdSessionGuard(flags) {
+  const slot = safeSlot(flags.slot || 'default');
+  const mf = loadManifest(flags.manifest || defaultManifestPath());
+  const expected = mf.slots[slot]?.proxy || '';
+  const actual = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || '';
+  const pubV6 = getPublicIpv6List();
+  const issues = [];
+  if (!actual) issues.push(`未检测到代理环境变量（建议通过 claude-defender run --slot ${slot} --strict 启动，防止裸连暴露真实 IP）`);
+  if (expected && actual && actual !== expected) issues.push(`代理不匹配：当前 ${actual} ≠ 槽位 [${slot}] 绑定出口 ${expected}（存在串号风险）`);
+  if (pubV6.length) issues.push(`检测到本机公网 IPv6（${pubV6.map((x) => x.iface).join(', ')}）`);
+  if (issues.length) {
+    console.error(`[claude-defender session-guard] ⚠ 账号 [${slot}] 防泄露预警：\n  - ${issues.join('\n  - ')}`);
+    if (flags.strict) process.exitCode = 1;
+  } else {
+    console.log(`[claude-defender session-guard] ✅ 账号 [${slot}] 代理隔离正常 (${actual})`);
+  }
+}
+
+export function buildSshTunnelArgs({ host, port = 7898, sshPort = 22, key = '' } = {}) {
+  const h = String(host || '').trim();
+  if (!h) throw new Error('必须提供 --host <user@vps_ip>');
+  const p = Number(port) || 7898;
+  const sp = Number(sshPort) || 22;
+  const args = [
+    '-N',
+    '-D', `127.0.0.1:${p}`,
+    '-p', String(sp),
+    '-o', 'ServerAliveInterval=30',
+    '-o', 'ServerAliveCountMax=3',
+    '-o', 'ExitOnForwardFailure=yes',
+  ];
+  if (key) args.push('-i', key);
+  args.push(h);
+  return args;
+}
+
+function cmdTunnel(flags) {
+  if (!flags.host) die('请提供 --host <user@vps_ip>，例如：node claude-defender.mjs tunnel --host ubuntu@203.0.113.10 --port 7898');
+  const port = Number(flags.port) || 7898;
+  const args = buildSshTunnelArgs({ host: flags.host, port, sshPort: flags['ssh-port'] || 22, key: flags.key || '' });
+  const localProxy = `socks5://127.0.0.1:${port}`;
+  if (flags['save-manifest']) {
+    const slot = safeSlot(flags.slot || 'default');
+    const mfPath = flags.manifest || defaultManifestPath();
+    const mf = loadManifest(mfPath);
+    mf.slots[slot] = { ...(mf.slots[slot] || {}), proxy: localProxy };
+    saveManifest(mf, mfPath);
+    console.log(`✅ 已将隧道代理绑定到槽位 [${slot}] → ${localProxy}`);
+  }
+  if (flags['dry-run']) {
+    console.log(`[DRY-RUN] ssh ${args.join(' ')}`);
+    return;
+  }
+  console.log(`🚇 正在建立无 Clash 极简 SSH SOCKS5 隧道：${localProxy} ⇄ ${flags.host}（按 Ctrl+C 停止）`);
+  const child = spawn('ssh', args, { stdio: 'inherit' });
+  child.on('exit', (code) => process.exit(code ?? 0));
+  child.on('error', (e) => die(`启动 ssh 失败：${e.message}`));
+}
+
 function showHelp() {
   console.log(`claude-defender — 多账号独立 IP + 证据门禁 Fail-Closed + 防 DNS/WebRTC/IPv6/遥测泄露工具（零依赖）
 
 用法:
   node claude-defender.mjs wizard           交互式新手一键向导（支持 路线 A 本机 / 路线 B 虚拟机 / 路线 C 海外 VPS）
-  node claude-defender.mjs audit            [--ports 7898,7901,...] [--json]
+  node claude-defender.mjs audit            [--ports 7898,7901,...] [--json] [--html [file]] [--open]
   node claude-defender.mjs probe            --proxy http://127.0.0.1:7898,http://127.0.0.1:7901 [--json]
   node claude-defender.mjs gate             --proxy http://127.0.0.1:7901 [--peers <urls>] [--require-tz-match] [--json]
   node claude-defender.mjs clash            --in proxies.txt --out Script.js [--start-port 7898] [--save-manifest]
   node claude-defender.mjs slots            list | set --slot 2 --proxy http://127.0.0.1:7901 [--tz America/New_York] | remove --slot 2
   node claude-defender.mjs shell-init       [--shell pwsh|bash|zsh] [--slots default,2,3] [--apply]
   node claude-defender.mjs harden           [--accounts default,2,3] [--browser] [--dry-run]
-  node claude-defender.mjs browser          --slot 2 [--proxy http://127.0.0.1:7901] [--auto-tz] [--strict] [--url https://claude.ai]
-  node claude-defender.mjs run              --slot 2 [--proxy http://127.0.0.1:7901] [--auto-tz] [--strict] [--tool claude|codex] -- [args...]
+  node claude-defender.mjs install-hook     [--accounts default,2] [--dry-run | --apply]
+  node claude-defender.mjs session-guard    --slot 2 [--strict]
+  node claude-defender.mjs tunnel           --host user@vps [--port 7898] [--ssh-port 22] [--key path] [--slot default] [--save-manifest]
+  node claude-defender.mjs browser          [--slot 2] [--proxy http://127.0.0.1:7901] [--auto-tz] [--strict] [--url https://claude.ai]
+  node claude-defender.mjs run              [--slot 2] [--proxy http://127.0.0.1:7901] [--auto-tz] [--strict] [--tool claude|codex] -- [args...]
   node claude-defender.mjs cleanup          --slot 2 [--dry-run | --apply] [--allow-default]
   node claude-defender.mjs killswitch-plan  [--os win|mac|linux] [--proxy-port 7898] [--json]
 `);
@@ -1570,6 +1857,9 @@ if (isMainModule()) {
     else if (cmd === 'slots') cmdSlots(flags, rest);
     else if (cmd === 'shell-init') cmdShellInit(flags);
     else if (cmd === 'harden') cmdHarden(flags);
+    else if (cmd === 'install-hook') cmdInstallHook(flags);
+    else if (cmd === 'session-guard') cmdSessionGuard(flags);
+    else if (cmd === 'tunnel') cmdTunnel(flags);
     else if (cmd === 'browser') await cmdBrowser(flags);
     else if (cmd === 'run') await cmdRun(flags, rest);
     else if (cmd === 'cleanup') cmdCleanup(flags);

@@ -43,11 +43,9 @@ description: >-
 随后立刻执行只读体检（获取结构化 JSON 证据）：
 
 ```bash
-# 无端口清单时先做本机体检
+# 无端口清单时先做本机体检（支持 --html --open 生成暗色可视化体检仪表盘）
 node scripts/claude-defender.mjs audit --json
-
-# 已有多个本地代理端口时一并实测出口 IP、时区与撞 IP 风险
-node scripts/claude-defender.mjs audit --ports 7898,7901,7902,7903 --json
+node scripts/claude-defender.mjs audit --ports 7898,7901,7902,7903 --html --open
 ```
 
 向用户简明汇报：安全评分、`PASS / WARN / BLOCK` 结论、阻断项与风险项，绝不跳过这一步直接乱改配置。
@@ -78,12 +76,17 @@ node scripts/claude-defender.mjs audit --ports 7898,7901,7902,7903 --json
   - Windows：`powershell -ExecutionPolicy Bypass -File install\local-setup.ps1 -ProxiesFile .\proxies.txt`（支持 `-DryRun`）
   - macOS / Linux：`bash install/local-setup.sh --proxies ./proxies.txt`（支持 `--dry-run`）
   - 单独写入终端快捷命令：`node scripts/claude-defender.mjs shell-init --apply`（幂等写入 `claude1..N` / `claude-web` / `claude-audit` / `claude-gate`）
-- **路线 B（轻量化 Linux VM 客机一键装配）**：
-  - 初始化：`sudo bash install/vm-bootstrap.sh --proxy http://<宿主机网关>:7898 --tz America/New_York --enable-killswitch`（支持 `--dry-run`）
-  - 克隆防撞指纹重置：`sudo bash install/vm-reset-identity.sh --hostname dev-slot-2`（支持 `--dry-run`）
-- **路线 C（海外独立 VPS 一键装配）**：
+- **路线 B（轻量化 Linux VM / Docker 隔离舱）**：
+  - 完整 VM 初始化：`sudo bash install/vm-bootstrap.sh --proxy http://<宿主机网关>:7898 --tz America/New_York --enable-killswitch`（支持 `--dry-run`）
+  - 克隆 VM 防撞重置：`sudo bash install/vm-reset-identity.sh --hostname dev-slot-2`
+  - Docker 轻量多开：`bash install/docker/docker-launch.sh --slot 2 --proxy http://host.docker.internal:7901`（Windows 用 `install\docker\docker-launch.ps1`）
+- **路线 C（海外独立 VPS 一键装配 / 无 Clash SSH 隧道）**：
   - 原生住宅 VPS：`sudo bash install/vps-bootstrap.sh --mode native --enable-ufw`（支持 `--dry-run`）
   - 云主机外挂 ISP：`sudo bash install/vps-bootstrap.sh --mode isp --proxy http://127.0.0.1:7898 --enable-ufw`
+  - 无 Clash 极简 SSH 隧道：`node scripts/claude-defender.mjs tunnel --host ubuntu@<vps> --port 7898 --slot default --save-manifest`
+- **防手滑增强（按项目选号 + SessionStart 哨兵 Hook）**：
+  - 在项目根目录放置 `.claude-slot`（内容写账号槽位名如 `2`），`run` / `browser` 不传 `--slot` 时自动命中该目录绑定槽位（配套快捷命令 `claude-auto`）。
+  - 为全部 `~/.claude*` 安装 `SessionStart` 防泄露哨兵 Hook：`node scripts/claude-defender.mjs install-hook --apply`（先不加 `--apply` 可预演）。
 
 #### 3.1 分步细粒度执行（路线 A 详细命令）
 

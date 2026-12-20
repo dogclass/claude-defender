@@ -66,7 +66,30 @@
 
 ---
 
-## 四、快照管理与安全边界
+## 四、路线 B2：轻量化 Docker 多账号隔离舱（比传统 VM 轻 10 倍）
+
+如果你本机已安装 **Docker Desktop / OrbStack / Docker Engine**，且主要使用 **Claude Code CLI**，可以直接采用 `install/docker/` 提供的轻量隔离容器（借鉴 `GoldCage` 一机多开思路）：
+
+- **每个槽位独立容器**：随机主机名 + 独立命名卷（`claude_defender_slot_<N>` 挂载 `/home/claude/.claude`）+ 仅挂载当前项目目录到 `/workspace` + 内核参数禁用 IPv6（`net.ipv6.conf.all.disable_ipv6=1`）。
+- **启动即过 Fail-Closed 门禁**：容器入口脚本 `entrypoint.sh` 会在交出 Shell 前自动跑 `claude-defender.mjs gate`，代理不通或地区受限直接退出，绝不裸连。
+
+```bash
+# macOS / Linux 一键启动账号 2 隔离容器
+bash install/docker/docker-launch.sh --slot 2 --proxy http://host.docker.internal:7901 --project /path/to/app
+
+# Windows PowerShell 一键启动账号 2 隔离容器
+powershell -ExecutionPolicy Bypass -File install\docker\docker-launch.ps1 -Slot 2 -Proxy http://host.docker.internal:7901 -ProjectDir C:\my-app
+
+# 或使用 docker-compose 一机多开
+docker compose -f install/docker/docker-compose.yml run --rm slot-1
+docker compose -f install/docker/docker-compose.yml run --rm slot-2
+```
+
+> **VM vs Docker 怎么选**：需要独立图形浏览器登录或连宿主机内核都想彻底隔开时选 **完整 VM（`install/vm-bootstrap.sh`）**；日常纯 Claude Code 多账号低内存秒启选 **Docker 隔离舱（`install/docker/`）**。
+
+---
+
+## 五、快照管理与安全边界
 
 - **做一张「干净基线快照」**：在装好系统、配好防火墙与 `claude-defender`、**尚未登录任何账号前**打快照。日后新增账号或某个号废弃重建，10 秒回到绝对干净的初始状态。
 - **边界提醒**：虚拟机只能隔离操作系统与网络指纹；账号注册邮箱、支付卡与使用节奏仍须遵守 [account-lifecycle-and-recovery.md](account-lifecycle-and-recovery.md) 中的合规底线。
