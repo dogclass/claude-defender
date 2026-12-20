@@ -54,9 +54,20 @@
 
 **Claude Defender** 是一套面向实战的 **Claude / Claude Code 多账号防封与全链路隔离套件**，无论你是零基础新手还是重度多账号开发者，都能在几分钟内跑通完整防泄露体系：
 
-- 🤖 **Agent Skill 模式**（`skills/claude-defender/`）：原生适配 Antigravity、Claude Code、Codex、Cursor，AI 按「四维评估 → 只读体检 → 路线选型 → 分级实施 → 证据门禁验收」全程带你落地。
-- 🧙 **新手交互向导 + 三大模式一键脚本**（`wizard` + `install/`）：不会背命令也能一步到位，覆盖 **本机多槽位（Win/macOS/Linux）**、**轻量化虚拟机（Ubuntu/Debian VM）**、**海外独立 VPS**，全部支持 `--dry-run` 安全预演。
-- ⚡ **零依赖核心 CLI**（`scripts/claude-defender.mjs`）：仅依赖 Node.js 18+ 内置模块，零 `npm install`，内置体检评分、端口探测、Fail-Closed 门禁、Clash 脚本生成、浏览器/遥测加固、快捷命令装配与可逆归档清理。
+<table>
+  <tr>
+    <td width="230" align="center">
+      <img src="assets/mascot.jpg" alt="Claude Defender Mascot" width="210" />
+    </td>
+    <td>
+      <ul>
+        <li>🤖 <b>Agent Skill 模式</b>（<code>skills/claude-defender/</code>）：原生适配 Antigravity、Claude Code、Codex、Cursor，AI 按「四维评估 → 只读体检 → 路线选型 → 分级实施 → 证据门禁验收」全程带你落地。</li>
+        <li>🧙 <b>新手交互向导 + 三大模式一键脚本</b>（<code>wizard</code> + <code>install/</code>）：不会背命令也能一步到位，覆盖 <b>本机多槽位（Win/macOS/Linux）</b>、<b>Docker / 轻量化虚拟机</b>、<b>海外独立 VPS</b>，全部支持 <code>--dry-run</code> 安全预演。</li>
+        <li>⚡ <b>零依赖核心 CLI</b>（<code>scripts/claude-defender.mjs</code>）：仅依赖 Node.js 18+ 内置模块，零 <code>npm install</code>，内置体检评分与 HTML 仪表盘、Fail-Closed 门禁、Clash 防泄露脚本生成、<code>SessionStart</code> 哨兵 Hook 与可逆归档清理。</li>
+      </ul>
+    </td>
+  </tr>
+</table>
 
 > [!IMPORTANT]
 > **隐私零残留承诺**：本仓库不含任何硬编码 IP、账号凭据或个人信息。所有本地端口映射清单仅存于用户本机 `~/.claude-defender/accounts.json`（POSIX 自动设为 `0600` 权限）。
@@ -415,7 +426,9 @@ flowchart LR
 ```text
 claude-defender/
 ├── assets/
-│   └── banner.jpg                            # 项目封面壁纸
+│   ├── banner.jpg                            # 16:9 中文高传播主封面壁纸
+│   ├── banner-en.jpg                         # 16:9 英文暗色极简封面备选
+│   └── mascot.jpg                            # 1:1 守护者动漫拟人吉祥物
 ├── install/                                  # 三大模式小白一键装配脚本
 │   ├── local-setup.ps1                       # 路线 A · Windows 一键装配
 │   ├── local-setup.sh                        # 路线 A · macOS / Linux 一键装配
