@@ -18,6 +18,8 @@ import {
   computeRiskVerdict,
   loadManifest,
   saveManifest,
+  cleanupSlot,
+  buildKillswitchPlan,
   testTcp,
   runGate,
   DOH_TEMPLATE,
@@ -83,6 +85,10 @@ test('generateClashScript produces valid Mihomo main(config) with DNS leak prote
   assert.equal(out.listeners.length, 3);
   assert.deepEqual([...out.listeners.map((l) => l.port)], [7898, 7901, 7902]);
   assert.ok(out.rules.includes('AND,((NETWORK,UDP),(DST-PORT,443)),REJECT'));
+  assert.ok(out.rules.includes('IP-CIDR6,::1/128,DIRECT,no-resolve'));
+  const v6RejectIdx = out.rules.indexOf('IP-CIDR6,::/0,REJECT,no-resolve');
+  const matchIdx = out.rules.indexOf('MATCH,DIRECT');
+  assert.ok(v6RejectIdx > 0 && v6RejectIdx < matchIdx);
   assert.ok(out.rules.includes('DOMAIN-SUFFIX,cloudflare-dns.com,AI-ISP-EXIT'));
   assert.ok(out.rules.includes('DOMAIN-SUFFIX,anthropic.com,AI-ISP-EXIT'));
   const fb = out['proxy-groups'].find((g) => g.name === 'AI前置-自动故障转移');
@@ -212,4 +218,52 @@ test('manifest roundtrip, languageForCountry, computeRiskVerdict, and skill scri
   const run = spawnSync(process.execPath, [CLI_PATH, '--help'], { encoding: 'utf8' });
   assert.equal(run.status, 0);
   assert.match(run.stdout, /claude-defender/);
+  assert.match(run.stdout, /cleanup/);
+  assert.match(run.stdout, /killswitch-plan/);
+});
+
+test('cleanupSlot protects default, previews in dry-run, and reversibly archives on apply', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cd-clean-'));
+  try {
+    const slotDir = path.join(tmp, '.claude-2');
+    const profDir = path.join(tmp, '.claude-defender', 'profiles', 'claude-2');
+    const mfPath = path.join(tmp, '.claude-defender', 'accounts.json');
+    fs.mkdirSync(slotDir, { recursive: true });
+    fs.mkdirSync(profDir, { recursive: true });
+    fs.writeFileSync(path.join(slotDir, 'settings.json'), '{}', 'utf8');
+    saveManifest({ slots: { default: { proxy: 'http://127.0.0.1:7898' }, 2: { proxy: 'http://127.0.0.1:7901' } } }, mfPath);
+
+    // Protects default slot unless --allow-default is passed
+    assert.throws(() => cleanupSlot('default', { homeDir: tmp, manifestPath: mfPath, apply: false }));
+
+    // Dry-run does not mutate disk
+    const dry = cleanupSlot('2', { homeDir: tmp, manifestPath: mfPath, apply: false });
+    assert.equal(dry.mode, 'dry-run');
+    assert.equal(dry.targets.length, 2);
+    assert.equal(dry.hasManifest, true);
+    assert.equal(fs.existsSync(slotDir), true);
+
+    // Apply moves directories into archive and removes only slot 2 from manifest
+    const applied = cleanupSlot('2', { homeDir: tmp, manifestPath: mfPath, apply: true });
+    assert.equal(applied.mode, 'applied');
+    assert.equal(fs.existsSync(slotDir), false);
+    assert.equal(fs.existsSync(profDir), false);
+    assert.ok(applied.archiveDir && fs.existsSync(applied.archiveDir));
+    const mfAfter = loadManifest(mfPath);
+    assert.equal(mfAfter.slots['2'], undefined);
+    assert.equal(mfAfter.slots.default.proxy, 'http://127.0.0.1:7898');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('buildKillswitchPlan returns read-only IPv6 & firewall commands with rollback for win/mac/linux', () => {
+  for (const osName of ['win', 'mac', 'linux']) {
+    const plan = buildKillswitchPlan({ platform: osName, proxyPort: 7901 });
+    assert.ok(plan.disableIpv6.length > 0);
+    assert.ok(plan.rollbackIpv6.length > 0);
+    assert.ok(plan.killswitch.length > 0);
+    assert.ok(plan.rollbackKillswitch.length > 0);
+    assert.match(plan.verify[0], /7901/);
+  }
 });

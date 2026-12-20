@@ -2,9 +2,10 @@
 name: claude-defender
 description: >-
   Claude / Claude Code 多账号防封、独立静态住宅 IP 隔离、Clash Verge Rev 链式代理与防 DNS/WebRTC/IPv6/遥测泄露实战技能。
-  支持只读体检评分、证据门禁 Fail-Closed 拦截、隔离 Chrome 与自动时区/语言对齐、多路线架构选型（本机多槽位 / 轻量化虚拟机 / 海外 VPS）。
-  触发场景：配置 Claude 多账号防封、排查账号封禁或风控（Couldn't verify your browser / ECONNRESET / DNS 泄露 / 串号）、
-  为多账号绑定独立静态 ISP、检测代理 IP 质量与碰撞、加固浏览器 DoH/WebRTC 与关闭 Claude CLI 遥测。
+  支持只读体检评分、证据门禁 Fail-Closed 拦截、隔离 Chrome 与自动时区/语言对齐、全机 IPv4-Only 与防火墙 Kill-Switch、
+  废弃槽位安全归档清理、账号冷启动/订阅/封号恢复，以及完整多路线落地指南（本机多槽位 / 轻量化虚拟机 VM / 海外独立 VPS）。
+  触发场景：配置 Claude 多账号防封、搭建虚拟机或海外 VPS 运行 Claude、排查账号封禁或风控（Couldn't verify your browser / ECONNRESET / DNS 泄露 / 串号）、
+  为多账号绑定独立静态 ISP、配置防火墙防直连或禁 IPv6、清理被封账号残留并申诉重建。
 ---
 
 # Claude 多账号防封与全链路隔离（`claude-defender`）
@@ -58,8 +59,8 @@ node scripts/claude-defender.mjs audit --ports 7898,7901,7902,7903 --json
 按需阅读 [references/architecture-routes.md](references/architecture-routes.md)，结合用户诉求给出路线建议：
 
 - **路线 A（推荐默认）：本机多槽位强隔离** — `1 账号 = 1 独立配置目录 (~/.claude-N) = 1 本地代理端口 = 1 静态住宅 ISP + 1 独立 Chrome user-data-dir + Fail-Closed`。零虚拟机性能开销，最适合主力开发机（Windows / macOS / Linux）。
-- **路线 B：轻量化虚拟机 / 容器隔离（Cage 模式）** — 在独立 Linux VM / 轻量沙箱内运行 Claude，宿主机网络/指纹与容器物理断开，适合极高敏感度、或曾在本机反复触发设备指纹风控的场景。
-- **路线 C：海外独立 VPS / 远端执行机** — 原生欧美/日新 IP，适合 24/7 后台无人值守任务。
+- **路线 B：轻量化虚拟机 / 容器隔离（Cage 模式）** — 在独立 Linux/macOS VM 内运行 Claude，物理断开宿主机网络栈与设备指纹，克隆 VM 必重置 `machine-id` / MAC，适合宿主机残留复杂或反复触发设备风控的场景。详见 [references/vm-isolation-guide.md](references/vm-isolation-guide.md)。
+- **路线 C：海外独立 VPS / 远端开发机** — 原生双 ISP 住宅 VPS 或常规云主机 + 外挂静态 ISP，支持 VS Code Remote-SSH / `tmux` 保活 / 4G Swap 防 OOM / Tailscale 移动端操控，适合 24/7 无人值守任务。详见 [references/vps-remote-guide.md](references/vps-remote-guide.md)。
 
 同时核查 [references/redlines-and-checklist.md](references/redlines-and-checklist.md) 中的**不可逾越底线**：
 - 绝不共用同一个出口 IP 轮换登录多个 Claude 账号。
@@ -127,6 +128,17 @@ node scripts/claude-defender.mjs run --slot 2 --strict --auto-tz --tool claude
 - **macOS**：`sudo systemsetup -settimezone "America/New_York"`
 - **Linux**：`sudo timedatectl set-timezone "America/New_York"`
 
+#### 3.5 防火墙 Kill-Switch / 禁用公网 IPv6 与废弃槽位清理（按需）
+
+```bash
+# 生成当前系统的禁用公网 IPv6 与防火墙防直连规则及一键回滚命令（Tier 0 只读输出；执行需 Tier 2 授权）
+node scripts/claude-defender.mjs killswitch-plan
+
+# 若有被封或废弃槽位需要清理，先只读预演，确认后再可逆归档至 ~/.claude-defender/archive/
+node scripts/claude-defender.mjs cleanup --slot 2 --dry-run
+node scripts/claude-defender.mjs cleanup --slot 2 --apply
+```
+
 ---
 
 ### 阶段 4：证据门禁验收（必须全部通过）
@@ -155,5 +167,9 @@ node scripts/claude-defender.mjs audit --json
 
 ## 深入参考文档（按需加载）
 
-- 架构路线选型（本机多槽位 vs 轻量化虚拟机/Cage vs 海外 VPS）与终端/多账号编排集成：[references/architecture-routes.md](references/architecture-routes.md)
-- 账号与支付红线、高频故障排障表（`Couldn't verify your browser`、`ECONNRESET`、中国/香港 DNS 泄露、Chrome 多开复用进程陷阱）：[references/redlines-and-checklist.md](references/redlines-and-checklist.md)
+- **总架构与路线 A（本机多槽位）**：三大路线决策树、拓扑与 PowerShell/Zsh/调度面板集成 → [references/architecture-routes.md](references/architecture-routes.md)
+- **路线 B（轻量化虚拟机 / Cage 模式）**：Hyper-V/UTM/KVM 选型、网卡隔离、克隆重置 `machine-id`/MAC、目录挂载与快照基线 → [references/vm-isolation-guide.md](references/vm-isolation-guide.md)
+- **路线 C（海外独立 VPS / 远端开发机）**：原生住宅 VPS vs 机房 VPS+ISP、Ubuntu/Windows RDP、4G Swap 防 OOM、`tmux`/Tailscale 远控 → [references/vps-remote-guide.md](references/vps-remote-guide.md)
+- **全机 IPv4-Only 与防火墙 Kill-Switch**：三平台关闭公网 IPv6（含回滚）、Windows Firewall / macOS PF / Linux UFW 防直连与取证 → [references/firewall-and-ipv4.md](references/firewall-and-ipv4.md)
+- **账号生命周期、订阅与封号恢复**：订阅渠道对比、新号冷启动节奏、申诉要点与废弃槽位痕迹清理 → [references/account-lifecycle-and-recovery.md](references/account-lifecycle-and-recovery.md)
+- **防封红线与高频排障表**：`Couldn't verify your browser`、`ECONNRESET`、中国/香港 DNS 泄露、Chrome 多开复用进程陷阱 → [references/redlines-and-checklist.md](references/redlines-and-checklist.md)

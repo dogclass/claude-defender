@@ -567,6 +567,7 @@ function main(config) {
   const extraRules = [
     "DOMAIN,localhost,DIRECT",
     "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+    "IP-CIDR6,::1/128,DIRECT,no-resolve",
     "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT",
     "DOMAIN-SUFFIX,cloudflare-dns.com," + ISP_GROUP,
     "DOMAIN-SUFFIX,one.one.one.one," + ISP_GROUP,
@@ -598,7 +599,11 @@ function main(config) {
     "DOMAIN-SUFFIX,ipify.org," + ISP_GROUP,
   ];
   const ruleSet = new Set(extraRules);
-  config.rules = [...extraRules, ...config.rules.filter((r) => !ruleSet.has(r))];
+  const restRules = config.rules.filter((r) => !ruleSet.has(r) && r !== "IP-CIDR6,::/0,REJECT,no-resolve");
+  const matchIdx = restRules.findIndex((r) => /^MATCH,/i.test(String(r)));
+  if (matchIdx >= 0) restRules.splice(matchIdx, 0, "IP-CIDR6,::/0,REJECT,no-resolve");
+  else restRules.push("IP-CIDR6,::/0,REJECT,no-resolve");
+  config.rules = [...extraRules, ...restRules];
   return config;
 }
 `;
@@ -792,7 +797,19 @@ async function cmdAudit(flags) {
   const pubV6 = getPublicIpv6List();
   if (pubV6.length) {
     findings.push({ level: 'BLOCK', area: 'ipv6', message: `检测到公网 IPv6 (${pubV6.map((x) => `${x.iface}:${x.prefix}`).join(', ')})，存在绕过代理泄露真实地址风险` });
-    nextActions.push('在网卡或代理客户端中禁用公网 IPv6（或确保 IPv6 全量走代理并关闭系统直连 IPv6）');
+    nextActions.push('运行 `node claude-defender.mjs killswitch-plan` 查看禁用网卡公网 IPv6 与回滚命令');
+  }
+
+  // Ambient shell env conflict check
+  if (process.env.ANTHROPIC_BASE_URL) {
+    findings.push({ level: 'WARN', area: 'shell-env', message: '当前终端存在环境变量 ANTHROPIC_BASE_URL，确认是否为可信渠道（使用 run 子命令启动会自动隔离清洗）' });
+  }
+  const ambProxy = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || '';
+  if (ambProxy) {
+    const parsedAmb = parseProxyUrl(ambProxy);
+    if (parsedAmb?.hasAuth) {
+      findings.push({ level: 'WARN', area: 'shell-env', message: '当前终端环境变量代理包含明文账密，建议通过 Clash 本地回环端口转发避免暴露凭据' });
+    }
   }
 
   // Claude accounts
@@ -1192,18 +1209,158 @@ async function cmdRun(flags, rest) {
   child.on('error', (e) => die(`启动 ${bin} 失败：${e.message}`));
 }
 
+// ---------------------------------------------------------------- 5. slot cleanup (safe reversible archive) & killswitch plan
+export function cleanupSlot(slotInput, { homeDir = os.homedir(), manifestPath = path.join(homeDir, '.claude-defender', 'accounts.json'), apply = false, allowDefault = false } = {}) {
+  const slot = safeSlot(slotInput);
+  if (slot === 'default' && !allowDefault) {
+    throw new Error('为防误删主账号，清理 default 槽位必须显式附加 --allow-default');
+  }
+  const claudeDir = slot === 'default' ? path.join(homeDir, '.claude') : path.join(homeDir, `.claude-${slot}`);
+  const claudeJson = slot === 'default' ? path.join(homeDir, '.claude.json') : null;
+  const profileDir = path.join(homeDir, '.claude-defender', 'profiles', `claude-${slot}`);
+  const mf = loadManifest(manifestPath);
+  const hasManifest = Boolean(mf.slots[slot]);
+
+  const targets = [];
+  if (fs.existsSync(claudeDir)) targets.push({ kind: 'claude-dir', path: claudeDir });
+  if (claudeJson && fs.existsSync(claudeJson)) targets.push({ kind: 'claude-json', path: claudeJson });
+  if (fs.existsSync(profileDir)) targets.push({ kind: 'chrome-profile', path: profileDir });
+
+  if (!apply) {
+    return { mode: 'dry-run', slot, targets, hasManifest, archiveDir: null };
+  }
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const archiveDir = path.join(homeDir, '.claude-defender', 'archive', `${slot}-${stamp}`);
+  if (targets.length) {
+    fs.mkdirSync(archiveDir, { recursive: true });
+    for (const t of targets) {
+      const dest = path.join(archiveDir, `${t.kind}-${path.basename(t.path)}`);
+      fs.renameSync(t.path, dest);
+    }
+  }
+  if (hasManifest) {
+    delete mf.slots[slot];
+    saveManifest(mf, manifestPath);
+  }
+  return { mode: 'applied', slot, targets, hasManifest, archiveDir: targets.length ? archiveDir : null };
+}
+
+export function buildKillswitchPlan({ platform = process.platform, proxyPort = 7898 } = {}) {
+  const port = Number(proxyPort) || 7898;
+  const p = String(platform).toLowerCase();
+  if (p === 'win' || p === 'win32' || p === 'windows') {
+    return {
+      platform: 'windows',
+      tier: 'Tier 2 (需管理员权限与用户明确确认，本命令仅只读输出)',
+      disableIpv6: [
+        'Get-NetAdapter | Where-Object Status -eq "Up" | Select-Object Name',
+        'Disable-NetAdapterBinding -Name "<网卡名>" -ComponentID ms_tcpip6',
+      ],
+      rollbackIpv6: ['Enable-NetAdapterBinding -Name "<网卡名>" -ComponentID ms_tcpip6'],
+      killswitch: [
+        '# 仅阻断指定可执行文件直连公网（保留 127.0.0.1 本地代理端口通信）',
+        'New-NetFirewallRule -DisplayName "ClaudeDefender-BlockDirect" -Direction Outbound -Action Block -Program "<目标程序绝对路径>" -RemoteAddress 1.0.0.0-126.255.255.255,128.0.0.0-223.255.255.255',
+      ],
+      rollbackKillswitch: ['Get-NetFirewallRule -DisplayName "ClaudeDefender-*" | Remove-NetFirewallRule'],
+      verify: [`node claude-defender.mjs gate --proxy http://127.0.0.1:${port} --require-tz-match`],
+    };
+  }
+  if (p === 'mac' || p === 'darwin' || p === 'macos') {
+    return {
+      platform: 'macos',
+      tier: 'Tier 2 (需 sudo 与用户明确确认，本命令仅只读输出)',
+      disableIpv6: [
+        'networksetup -listallnetworkservices',
+        'sudo networksetup -setv6off "Wi-Fi"',
+      ],
+      rollbackIpv6: ['sudo networksetup -setv6automatic "Wi-Fi"'],
+      killswitch: [
+        '# 在独立 PF anchor 中管理规则，不覆写 /etc/pf.conf 默认配置',
+        'sudo pfctl -a com.claude-defender -sr',
+      ],
+      rollbackKillswitch: ['sudo pfctl -a com.claude-defender -F all'],
+      verify: [`node claude-defender.mjs gate --proxy http://127.0.0.1:${port} --require-tz-match`],
+    };
+  }
+  return {
+    platform: 'linux',
+    tier: 'Tier 2 (需 sudo 与用户明确确认，本命令仅只读输出；适用 Linux 主机 / VM / VPS)',
+    disableIpv6: [
+      'printf "net.ipv6.conf.all.disable_ipv6 = 1\\nnet.ipv6.conf.default.disable_ipv6 = 1\\n" | sudo tee /etc/sysctl.d/99-claude-defender-ipv4.conf',
+      'sudo sysctl --system',
+    ],
+    rollbackIpv6: [
+      'sudo rm -f /etc/sysctl.d/99-claude-defender-ipv4.conf',
+      'sudo sysctl -w net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0',
+    ],
+    killswitch: [
+      '# 适用于轻量 Linux VM：仅放行回环与宿主机/本地代理端口，拦截其他出站直连',
+      'sudo ufw default deny outgoing',
+      'sudo ufw allow out on lo',
+      `sudo ufw allow out to 127.0.0.1 port ${port} proto tcp`,
+      'sudo ufw enable',
+    ],
+    rollbackKillswitch: ['sudo ufw default allow outgoing'],
+    verify: [`node claude-defender.mjs gate --proxy http://127.0.0.1:${port} --require-tz-match`],
+  };
+}
+
+function cmdCleanup(flags) {
+  if (!flags.slot) die('请指定 --slot <账号名>，例如 --slot 2（默认只读预演，加 --apply 才会执行归档清理）');
+  const apply = Boolean(flags.apply) && !Boolean(flags['dry-run']);
+  const res = cleanupSlot(flags.slot, {
+    manifestPath: flags.manifest || defaultManifestPath(),
+    apply,
+    allowDefault: Boolean(flags['allow-default']),
+  });
+  if (flags.json) { console.log(JSON.stringify(res, null, 2)); return; }
+  console.log(`=== 废弃槽位痕迹清理 [${res.slot}]（${res.mode === 'applied' ? '已执行可逆归档' : '只读预演，未修改磁盘'}）===`);
+  if (!res.targets.length && !res.hasManifest) {
+    console.log('  未发现该槽位的本地配置目录、隔离浏览器目录或清单条目。');
+    return;
+  }
+  for (const t of res.targets) console.log(`  - [${t.kind}] ${t.path}`);
+  if (res.hasManifest) console.log('  - [manifest] accounts.json 中的槽位代理绑定');
+  if (res.mode === 'applied') {
+    if (res.archiveDir) console.log(`✅ 已安全归档至（可随时恢复）：${res.archiveDir}`);
+    console.log('提醒：如该账号曾触发风控，请同步手动清理系统凭据管理器（Windows 凭据管理器 / macOS Keychain）并更换全新静态住宅 ISP。');
+  } else {
+    console.log('确认无误后附加 --apply 执行可逆归档清理（所有文件会移入 ~/.claude-defender/archive/，不会直接永久删除）。');
+  }
+}
+
+function cmdKillswitchPlan(flags) {
+  const plan = buildKillswitchPlan({ platform: flags.os || process.platform, proxyPort: flags['proxy-port'] || 7898 });
+  if (flags.json) { console.log(JSON.stringify(plan, null, 2)); return; }
+  console.log(`=== 全机 IPv4-Only 与防火墙 Kill-Switch 方案（${plan.platform}）===`);
+  console.log(`权限等级：${plan.tier}\n`);
+  console.log('[1] 禁用公网 IPv6：');
+  for (const l of plan.disableIpv6) console.log(`  ${l}`);
+  console.log('[1-回滚] 恢复 IPv6：');
+  for (const l of plan.rollbackIpv6) console.log(`  ${l}`);
+  console.log('\n[2] 防火墙防直连 Kill-Switch：');
+  for (const l of plan.killswitch) console.log(`  ${l}`);
+  console.log('[2-回滚] 撤销防火墙规则：');
+  for (const l of plan.rollbackKillswitch) console.log(`  ${l}`);
+  console.log('\n[3] 实测验收：');
+  for (const l of plan.verify) console.log(`  ${l}`);
+}
+
 function showHelp() {
   console.log(`claude-defender — 多账号独立 IP + 证据门禁 Fail-Closed + 防 DNS/WebRTC/IPv6/遥测泄露工具（零依赖）
 
 用法:
-  node claude-defender.mjs audit   [--ports 7898,7901,...] [--json]
-  node claude-defender.mjs probe   --proxy http://127.0.0.1:7898,http://127.0.0.1:7901 [--json]
-  node claude-defender.mjs gate    --proxy http://127.0.0.1:7901 [--peers <urls>] [--require-tz-match] [--json]
-  node claude-defender.mjs clash   --in proxies.txt --out Script.js [--start-port 7898] [--save-manifest]
-  node claude-defender.mjs slots   list | set --slot 2 --proxy http://127.0.0.1:7901 [--tz America/New_York] | remove --slot 2
-  node claude-defender.mjs harden  [--accounts default,2,3] [--browser] [--dry-run]
-  node claude-defender.mjs browser --slot 2 [--proxy http://127.0.0.1:7901] [--auto-tz] [--strict] [--url https://claude.ai]
-  node claude-defender.mjs run     --slot 2 [--proxy http://127.0.0.1:7901] [--auto-tz] [--strict] [--tool claude|codex] -- [args...]
+  node claude-defender.mjs audit            [--ports 7898,7901,...] [--json]
+  node claude-defender.mjs probe            --proxy http://127.0.0.1:7898,http://127.0.0.1:7901 [--json]
+  node claude-defender.mjs gate             --proxy http://127.0.0.1:7901 [--peers <urls>] [--require-tz-match] [--json]
+  node claude-defender.mjs clash            --in proxies.txt --out Script.js [--start-port 7898] [--save-manifest]
+  node claude-defender.mjs slots            list | set --slot 2 --proxy http://127.0.0.1:7901 [--tz America/New_York] | remove --slot 2
+  node claude-defender.mjs harden           [--accounts default,2,3] [--browser] [--dry-run]
+  node claude-defender.mjs browser          --slot 2 [--proxy http://127.0.0.1:7901] [--auto-tz] [--strict] [--url https://claude.ai]
+  node claude-defender.mjs run              --slot 2 [--proxy http://127.0.0.1:7901] [--auto-tz] [--strict] [--tool claude|codex] -- [args...]
+  node claude-defender.mjs cleanup          --slot 2 [--dry-run | --apply] [--allow-default]
+  node claude-defender.mjs killswitch-plan  [--os win|mac|linux] [--proxy-port 7898] [--json]
 `);
 }
 
@@ -1223,6 +1380,8 @@ if (isMainModule()) {
     else if (cmd === 'harden') cmdHarden(flags);
     else if (cmd === 'browser') await cmdBrowser(flags);
     else if (cmd === 'run') await cmdRun(flags, rest);
+    else if (cmd === 'cleanup') cmdCleanup(flags);
+    else if (cmd === 'killswitch-plan') cmdKillswitchPlan(flags);
     else showHelp();
   } catch (e) {
     die(e.message || String(e));

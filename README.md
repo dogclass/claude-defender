@@ -235,13 +235,16 @@ node scripts/claude-defender.mjs run --slot 2 --strict --auto-tz --tool claude
 
 ## 🧭 三大隔离路线选型
 
-| 路线 | 核心方案 | 资源开销 | 隔离度 | 最适合人群 |
-| :--- | :--- | :---: | :---: | :--- |
-| 🅰️ **本机多槽位强隔离**（默认推荐） | Clash 独立端口 + 隔离 Chrome + 隔离 CLI + 证据门禁 | 极低 | 高 | 主力开发机跑 1~10 个账号，零虚拟化损耗，直接改本机代码 |
-| 🅱️ **轻量化虚拟机 / Cage 模式** | 独立 Linux VM 承载 Claude，OS 级网络与设备指纹解耦 | 中 | 极高 | 宿主机残留复杂或曾多次触发同设备风控 |
-| 🅲 **海外独立 VPS / 远端执行机** | 原生海外服务器（必要时再挂静态住宅出口），SSH/Web 操控 | 本机 0 开销 | 极高 | 24/7 无人值守跑任务或移动远程控制 |
+| 路线 | 核心方案 | 资源开销 | 隔离度 | 最适合人群 | 详细文档 |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| 🅰️ **本机多槽位强隔离**（默认推荐） | Clash 独立端口 + 隔离 Chrome + 隔离 CLI + 证据门禁 | 极低 | 高 | 主力开发机跑 1~10 个账号，零虚拟化损耗，直接改本机代码 | [本机路线](skills/claude-defender/references/architecture-routes.md) |
+| 🅱️ **轻量化虚拟机 / Cage 模式** | Hyper-V / UTM / KVM 独立客机 + 克隆重置 `machine-id`/MAC + 最小目录挂载 | 中 | 极高 | 宿主机残留复杂、或同机反复触发设备指纹风控 | [VM 实战指南](skills/claude-defender/references/vm-isolation-guide.md) |
+| 🅲 **海外独立 VPS / 远端开发机** | 原生住宅 VPS 或云主机+外挂 ISP、VS Code Remote-SSH、4G Swap 防 OOM、Tailscale 远控 | 本机 0 开销 | 极高 | 24/7 无人值守跑任务、手机远程操控或纯海外原生环境 | [VPS 实战指南](skills/claude-defender/references/vps-remote-guide.md) |
 
-详细对比与 PowerShell / Zsh 快捷别名配置见 [architecture-routes.md](skills/claude-defender/references/architecture-routes.md)。
+配套进阶手册：
+- 🔥 **全机 IPv4-Only & 防火墙 Kill-Switch（含三平台一键回滚）**：[firewall-and-ipv4.md](skills/claude-defender/references/firewall-and-ipv4.md)
+- 💳 **账号冷启动、合规订阅渠道、封号申诉与废弃槽位痕迹清理**：[account-lifecycle-and-recovery.md](skills/claude-defender/references/account-lifecycle-and-recovery.md)
+- 🩺 **防封底线矩阵与高频故障排障手册**：[redlines-and-checklist.md](skills/claude-defender/references/redlines-and-checklist.md)
 
 ---
 
@@ -257,6 +260,8 @@ node scripts/claude-defender.mjs run --slot 2 --strict --auto-tz --tool claude
 | `harden` | `[--accounts ...] [--browser] [--dry-run]` | 一键关闭 Claude CLI 遥测（自动备份），可选加固 Chrome/Edge 全部 Profile 的 DoH 与 WebRTC |
 | `browser` | `--slot <名> [--proxy <url>] [--strict] [--auto-tz] [--url <地址>]` | 启动独立 `--user-data-dir` 隔离 Chrome，自动防 DoH/WebRTC/本地 DNS 泄露 |
 | `run` | `--slot <名> [--proxy <url>] [--tool claude\|codex] [--strict] [--auto-tz] -- [参数]` | Fail-Closed 启动隔离 Claude Code / Codex，自动注入 `CLAUDE_CONFIG_DIR` 与防遥测变量 |
+| `cleanup` | `--slot <名> [--dry-run \| --apply] [--allow-default]` | 废弃/被封槽位安全归档清理（默认只读预演，归档至 `~/.claude-defender/archive/`，100% 可逆） |
+| `killswitch-plan` | `[--os win\|mac\|linux] [--proxy-port 7898] [--json]` | 只读生成适配当前系统的「禁用公网 IPv6 + 防火墙防直连 Kill-Switch + 一键回滚」命令清单 |
 
 ---
 
@@ -305,8 +310,12 @@ claude-defender/
 │       ├── scripts/
 │       │   └── claude-defender.mjs       # 与根目录字节一致的 Skill 内置脚本
 │       └── references/
-│           ├── architecture-routes.md    # 三大隔离路线与终端快捷配置
-│           └── redlines-and-checklist.md # 防封底线、验收矩阵与排障手册
+│           ├── architecture-routes.md            # 路线 A：本机多槽位架构与终端快捷配置
+│           ├── vm-isolation-guide.md             # 路线 B：轻量化虚拟机 / Cage 隔离实战
+│           ├── vps-remote-guide.md               # 路线 C：海外独立 VPS 与远端开发机指南
+│           ├── firewall-and-ipv4.md              # 全机 IPv4-Only 与三平台防火墙 Kill-Switch
+│           ├── account-lifecycle-and-recovery.md # 订阅渠道、养号节奏、封号申诉与痕迹清理
+│           └── redlines-and-checklist.md         # 防封底线、验收矩阵与排障手册
 ├── README.md
 └── LICENSE
 ```
