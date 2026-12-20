@@ -21,7 +21,8 @@ import tls from 'node:tls';
 import http from 'node:http';
 import https from 'node:https';
 import crypto from 'node:crypto';
-import { pathToFileURL } from 'node:url';
+import readline from 'node:readline/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 
 export const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -1347,15 +1348,204 @@ function cmdKillswitchPlan(flags) {
   for (const l of plan.verify) console.log(`  ${l}`);
 }
 
+// ---------------------------------------------------------------- 6. shell shortcuts & interactive wizard
+const SHELL_MARK_START = '# >>> claude-defender >>>';
+const SHELL_MARK_END = '# <<< claude-defender <<<';
+
+export function buildShellSnippet({ shell = 'bash', scriptPath = '', slots = ['default', '2'] } = {}) {
+  const cli = scriptPath || fileURLToPath(import.meta.url);
+  const slotList = slots.length ? slots : ['default', '2'];
+  const s = String(shell).toLowerCase();
+  if (s === 'pwsh' || s === 'powershell') {
+    const escaped = cli.replace(/'/g, "''");
+    const lines = [
+      SHELL_MARK_START,
+      `$script:ClaudeDefenderCli = '${escaped}'`,
+    ];
+    for (const slot of slotList) {
+      const fn = slot === 'default' ? 'claude1' : (/^\d+$/.test(slot) ? `claude${slot}` : `claude-${slot}`);
+      lines.push(`function ${fn} { node $script:ClaudeDefenderCli run --slot ${slot} --strict --auto-tz --tool claude -- @args }`);
+    }
+    lines.push(
+      `function claude-web { param([string]$Slot = 'default') node $script:ClaudeDefenderCli browser --slot $Slot --strict --auto-tz }`,
+      `function claude-audit { node $script:ClaudeDefenderCli audit @args }`,
+      `function claude-gate { param([string]$Proxy = 'http://127.0.0.1:7898') node $script:ClaudeDefenderCli gate --proxy $Proxy @args }`,
+      SHELL_MARK_END,
+    );
+    return lines.join('\n') + '\n';
+  }
+  const escaped = cli.replace(/'/g, "'\\''");
+  const lines = [
+    SHELL_MARK_START,
+    `export CLAUDE_DEFENDER_CLI='${escaped}'`,
+  ];
+  for (const slot of slotList) {
+    const fn = slot === 'default' ? 'claude1' : (/^\d+$/.test(slot) ? `claude${slot}` : `claude-${slot}`);
+    lines.push(`alias ${fn}='node "$CLAUDE_DEFENDER_CLI" run --slot ${slot} --strict --auto-tz --tool claude --'`);
+  }
+  lines.push(
+    `claude-web() { node "$CLAUDE_DEFENDER_CLI" browser --slot "\${1:-default}" --strict --auto-tz; }`,
+    `alias claude-audit='node "$CLAUDE_DEFENDER_CLI" audit'`,
+    `claude-gate() { node "$CLAUDE_DEFENDER_CLI" gate --proxy "\${1:-http://127.0.0.1:7898}"; }`,
+    SHELL_MARK_END,
+  );
+  return lines.join('\n') + '\n';
+}
+
+export function installShellBlock(profileFile, blockText) {
+  fs.mkdirSync(path.dirname(profileFile), { recursive: true });
+  let prev = '';
+  if (fs.existsSync(profileFile)) {
+    prev = fs.readFileSync(profileFile, 'utf8');
+    fs.copyFileSync(profileFile, `${profileFile}.bak-${Date.now()}`);
+  }
+  const re = new RegExp(`${SHELL_MARK_START}[\\s\\S]*?${SHELL_MARK_END}\\r?\\n?`, 'g');
+  const cleaned = prev.replace(re, '').trimEnd();
+  const next = cleaned ? `${cleaned}\n\n${blockText}` : blockText;
+  fs.writeFileSync(profileFile, next, 'utf8');
+  return profileFile;
+}
+
+function defaultShellProfilePath(shell) {
+  const home = os.homedir();
+  const s = String(shell).toLowerCase();
+  if (s === 'pwsh' || s === 'powershell') {
+    const docs = path.join(home, 'Documents');
+    const ps7 = path.join(docs, 'PowerShell', 'Microsoft.PowerShell_profile.ps1');
+    const ps5 = path.join(docs, 'WindowsPowerShell', 'Microsoft.PowerShell_profile.ps1');
+    return fs.existsSync(path.dirname(ps7)) ? ps7 : ps5;
+  }
+  if (s === 'zsh') return path.join(home, '.zshrc');
+  return path.join(home, '.bashrc');
+}
+
+function cmdShellInit(flags) {
+  const defaultSh = process.platform === 'win32' ? 'pwsh' : ((process.env.SHELL || '').includes('zsh') ? 'zsh' : 'bash');
+  const shell = String(flags.shell || defaultSh).toLowerCase();
+  const mf = loadManifest(flags.manifest || defaultManifestPath());
+  const mfSlots = Object.keys(mf.slots);
+  const slots = flags.slots
+    ? String(flags.slots).split(',').map((s) => safeSlot(s)).filter(Boolean)
+    : (mfSlots.length ? mfSlots : ['default', '2']);
+  const snippet = buildShellSnippet({ shell, scriptPath: flags['script-path'] || '', slots });
+  if (!flags.apply) {
+    process.stdout.write(snippet);
+    return;
+  }
+  const target = flags.profile || defaultShellProfilePath(shell);
+  installShellBlock(target, snippet);
+  console.log(`✅ 已幂等写入快捷命令到：${target}`);
+  console.log(`可用快捷命令：${slots.map((s) => s === 'default' ? 'claude1' : (/^\d+$/.test(s) ? `claude${s}` : `claude-${s}`)).join(' / ')} / claude-web / claude-audit / claude-gate`);
+  console.log(shell.startsWith('p') ? `请重新打开终端或运行：. "${target}"` : `请重新打开终端或运行：source "${target}"`);
+}
+
+async function cmdWizard() {
+  if (!process.stdin.isTTY) {
+    die('wizard 为交互式向导，请在终端中直接运行：node scripts/claude-defender.mjs wizard');
+  }
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const ask = async (q, def = '') => {
+    const ans = (await rl.question(def ? `${q} [默认: ${def}]: ` : `${q}: `)).trim();
+    return ans || def;
+  };
+  try {
+    console.log('\n============================================================');
+    console.log('  🛡️  Claude Defender 新手一键适配向导（零依赖跨平台）');
+    console.log('============================================================\n');
+    console.log('先为你执行 1 秒本机环境快速体检（只读，不改任何文件）...\n');
+    await cmdAudit({});
+
+    console.log('\n请选择你打算使用的隔离模式：');
+    console.log('  [1] 路线 A：本机多槽位强隔离（推荐大多数人，Clash 独立端口 + 隔离 Chrome + 快捷命令）');
+    console.log('  [2] 路线 B：轻量化虚拟机 / Cage 模式（生成 Linux 客机一键部署 & 克隆防撞命令）');
+    console.log('  [3] 路线 C：海外独立 VPS / 远端开发机（生成 Ubuntu VPS 一键装配 & SSH 保活配置）\n');
+
+    const mode = await ask('请输入模式编号 (1 / 2 / 3)', '1');
+
+    if (mode === '1') {
+      console.log('\n--- 🅰️ 路线 A：本机多槽位一键装配 ---');
+      console.log('请逐行粘贴你的静态住宅 ISP 代理（支持 http://账密@IP:端口 / socks5://... / IP:端口:账号:密码）。');
+      console.log('每行一条，全部粘贴完后【直接回车（空行）】结束；如果暂时还没有 ISP，直接回车跳过此步：\n');
+      const lines = [];
+      while (true) {
+        const line = (await rl.question(`  静态 ISP #${lines.length + 1} (留空结束): `)).trim();
+        if (!line) break;
+        try {
+          parseProxyLine(line);
+          lines.push(line);
+        } catch (e) {
+          console.log(`  ⚠ 格式有误（${e.message}），请重新输入该行`);
+        }
+      }
+
+      if (lines.length) {
+        const startPort = Number(await ask('本地起始端口（自动跳过 7897/7899/7900）', '7898')) || 7898;
+        const outFile = await ask('Clash Verge 全局扩展脚本输出路径', path.join(os.homedir(), '.claude-defender', 'Script.js'));
+        fs.mkdirSync(path.dirname(outFile), { recursive: true });
+        const { script, mappings } = generateClashScript(lines.join('\n'), { startPort });
+        fs.writeFileSync(outFile, script, 'utf8');
+        const mf = loadManifest();
+        for (const m of mappings) mf.slots[m.slot] = { ...(mf.slots[m.slot] || {}), proxy: m.localUrl };
+        saveManifest(mf);
+        console.log(`\n✅ 已生成 Clash 全局扩展脚本：${outFile}`);
+        console.log(`✅ 已保存本地槽位清单：${defaultManifestPath()}`);
+        for (const m of mappings) console.log(`   账号 [${m.slot}] → ${m.localUrl}`);
+        console.log('\n👉 下一步：打开 Clash Verge Rev → 订阅 → 右键「全局扩展脚本」→ 粘贴上述 Script.js → 保存并重启核心。');
+      }
+
+      const doHarden = (await ask('\n是否立即加固本机所有 ~/.claude* 目录关闭遥测（自动备份）？(y/n)', 'y')).toLowerCase();
+      if (doHarden === 'y' || doHarden === 'yes') cmdHarden({});
+
+      const doShell = (await ask('是否自动向终端配置文件写入 claude1 / claude2 / claude-web 快捷命令？(y/n)', 'y')).toLowerCase();
+      if (doShell === 'y' || doShell === 'yes') cmdShellInit({ apply: true });
+
+      console.log('\n🎉 路线 A 装配完成！重启 Clash 核心后，运行 `claude-audit` 或 `claude-web 2` 即可开始使用。');
+    } else if (mode === '2') {
+      console.log('\n--- 🅱️ 路线 B：轻量化虚拟机 / Cage 模式一键指引 ---');
+      const netMode = await ask('客机出网方式：(1) 宿主机 Clash 单端口透传  (2) 客机内部自管代理', '1');
+      const gwProxy = netMode === '1'
+        ? await ask('宿主机给该客机分配的代理地址（例 http://192.168.122.1:7898）', 'http://192.168.122.1:7898')
+        : 'http://127.0.0.1:7898';
+      const tz = await ask('目标出口时区（IANA 格式）', 'America/New_York');
+      console.log('\n✅ 在你的 Ubuntu / Debian 虚拟机内执行以下一行命令即可完成全自动装配（先加 --dry-run 可预览）：\n');
+      console.log(`  git clone https://github.com/dogclass/claude-defender.git && cd claude-defender`);
+      console.log(`  sudo bash install/vm-bootstrap.sh --proxy "${gwProxy}" --tz "${tz}"${netMode === '1' ? ' --enable-killswitch' : ''}`);
+      console.log('\n💡 如果你克隆了第 2、3 台虚拟机用于多账号，克隆后务必在客机内先跑一次防撞重置：');
+      console.log('  sudo bash install/vm-reset-identity.sh --hostname dev-slot-2');
+      console.log('  （并在宿主机虚拟化软件里为该客机网卡点击「重新生成 MAC 地址」）\n');
+    } else if (mode === '3') {
+      console.log('\n--- 🅲 路线 C：海外独立 VPS 一键装配指引 ---');
+      const vpsType = await ask('VPS 类型：(1) 原生双 ISP / 静态住宅 VPS  (2) 常规云主机 + 外挂静态住宅 ISP', '1');
+      const host = await ask('VPS 地址或域名（仅用于生成本地 SSH 保活示例，不会上传）', '<你的VPS公网IP>');
+      const user = await ask('SSH 登录用户名', 'ubuntu');
+      const tz = await ask('目标出口时区（留空则由脚本按 IP 自动识别）', '');
+      const extraFlag = vpsType === '2'
+        ? ` --mode isp --proxy "${await ask('外挂静态 ISP 地址（例 http://127.0.0.1:7898 或 socks5://...）', 'http://127.0.0.1:7898')}"`
+        : ' --mode native';
+      console.log('\n✅ 第 1 步：登录 VPS 后执行以下一键装配命令（自动装 Node/tmux、补 4G Swap 防 OOM、禁 IPv6、对齐时区）：\n');
+      console.log(`  git clone https://github.com/dogclass/claude-defender.git && cd claude-defender`);
+      console.log(`  sudo bash install/vps-bootstrap.sh${extraFlag}${tz ? ` --tz "${tz}"` : ''} --enable-ufw`);
+      console.log('\n✅ 第 2 步：将以下片段加入本机 ~/.ssh/config，配合 VS Code Remote-SSH 防断连：\n');
+      console.log(`Host claude-vps\n  HostName ${host}\n  User ${user}\n  ServerAliveInterval 30\n  ServerAliveCountMax 4\n`);
+    } else {
+      console.log('未识别的模式编号，已退出向导。');
+    }
+  } finally {
+    rl.close();
+  }
+}
+
 function showHelp() {
   console.log(`claude-defender — 多账号独立 IP + 证据门禁 Fail-Closed + 防 DNS/WebRTC/IPv6/遥测泄露工具（零依赖）
 
 用法:
+  node claude-defender.mjs wizard           交互式新手一键向导（支持 路线 A 本机 / 路线 B 虚拟机 / 路线 C 海外 VPS）
   node claude-defender.mjs audit            [--ports 7898,7901,...] [--json]
   node claude-defender.mjs probe            --proxy http://127.0.0.1:7898,http://127.0.0.1:7901 [--json]
   node claude-defender.mjs gate             --proxy http://127.0.0.1:7901 [--peers <urls>] [--require-tz-match] [--json]
   node claude-defender.mjs clash            --in proxies.txt --out Script.js [--start-port 7898] [--save-manifest]
   node claude-defender.mjs slots            list | set --slot 2 --proxy http://127.0.0.1:7901 [--tz America/New_York] | remove --slot 2
+  node claude-defender.mjs shell-init       [--shell pwsh|bash|zsh] [--slots default,2,3] [--apply]
   node claude-defender.mjs harden           [--accounts default,2,3] [--browser] [--dry-run]
   node claude-defender.mjs browser          --slot 2 [--proxy http://127.0.0.1:7901] [--auto-tz] [--strict] [--url https://claude.ai]
   node claude-defender.mjs run              --slot 2 [--proxy http://127.0.0.1:7901] [--auto-tz] [--strict] [--tool claude|codex] -- [args...]
@@ -1372,11 +1562,13 @@ function isMainModule() {
 if (isMainModule()) {
   const { cmd, flags, rest } = parseArgs(process.argv.slice(2));
   try {
-    if (cmd === 'audit') await cmdAudit(flags);
+    if (cmd === 'wizard') await cmdWizard();
+    else if (cmd === 'audit') await cmdAudit(flags);
     else if (cmd === 'probe') await cmdProbe(flags);
     else if (cmd === 'gate') await cmdGate(flags);
     else if (cmd === 'clash') cmdClash(flags);
     else if (cmd === 'slots') cmdSlots(flags, rest);
+    else if (cmd === 'shell-init') cmdShellInit(flags);
     else if (cmd === 'harden') cmdHarden(flags);
     else if (cmd === 'browser') await cmdBrowser(flags);
     else if (cmd === 'run') await cmdRun(flags, rest);

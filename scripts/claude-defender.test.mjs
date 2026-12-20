@@ -20,6 +20,8 @@ import {
   saveManifest,
   cleanupSlot,
   buildKillswitchPlan,
+  buildShellSnippet,
+  installShellBlock,
   testTcp,
   runGate,
   DOH_TEMPLATE,
@@ -218,6 +220,8 @@ test('manifest roundtrip, languageForCountry, computeRiskVerdict, and skill scri
   const run = spawnSync(process.execPath, [CLI_PATH, '--help'], { encoding: 'utf8' });
   assert.equal(run.status, 0);
   assert.match(run.stdout, /claude-defender/);
+  assert.match(run.stdout, /wizard/);
+  assert.match(run.stdout, /shell-init/);
   assert.match(run.stdout, /cleanup/);
   assert.match(run.stdout, /killswitch-plan/);
 });
@@ -265,5 +269,46 @@ test('buildKillswitchPlan returns read-only IPv6 & firewall commands with rollba
     assert.ok(plan.killswitch.length > 0);
     assert.ok(plan.rollbackKillswitch.length > 0);
     assert.match(plan.verify[0], /7901/);
+  }
+});
+
+test('buildShellSnippet & installShellBlock are idempotent across pwsh and bash/zsh', () => {
+  const pwsh = buildShellSnippet({ shell: 'pwsh', scriptPath: 'C:\\tools\\claude-defender.mjs', slots: ['default', '2', 'work'] });
+  assert.match(pwsh, /function claude1 /);
+  assert.match(pwsh, /function claude2 /);
+  assert.match(pwsh, /function claude-work /);
+  assert.match(pwsh, /function claude-web /);
+
+  const zsh = buildShellSnippet({ shell: 'zsh', scriptPath: '/opt/claude-defender.mjs', slots: ['default', '2'] });
+  assert.match(zsh, /alias claude1=/);
+  assert.match(zsh, /alias claude2=/);
+  assert.match(zsh, /claude-web\(\)/);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cd-sh-'));
+  try {
+    const profile = path.join(tmp, '.zshrc');
+    fs.writeFileSync(profile, '# existing user config\nexport FOO=bar\n', 'utf8');
+    installShellBlock(profile, zsh);
+    installShellBlock(profile, zsh); // second call must replace cleanly, not duplicate
+    const content = fs.readFileSync(profile, 'utf8');
+    assert.equal(content.match(/# >>> claude-defender >>>/g).length, 1);
+    assert.match(content, /export FOO=bar/);
+    const backups = fs.readdirSync(tmp).filter((n) => n.startsWith('.zshrc.bak-'));
+    assert.ok(backups.length >= 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('all one-click installer scripts exist and shell scripts use Unix LF line endings', () => {
+  const installDir = path.resolve(__dirname, '../install');
+  const expected = ['local-setup.ps1', 'local-setup.sh', 'vm-bootstrap.sh', 'vm-reset-identity.sh', 'vps-bootstrap.sh'];
+  for (const name of expected) {
+    const full = path.join(installDir, name);
+    assert.ok(fs.existsSync(full), `missing installer: ${name}`);
+    if (name.endsWith('.sh')) {
+      const raw = fs.readFileSync(full, 'utf8');
+      assert.ok(!raw.includes('\r\n'), `${name} must use LF line endings for Linux/macOS`);
+    }
   }
 });

@@ -70,9 +70,22 @@ node scripts/claude-defender.mjs audit --ports 7898,7901,7902,7903 --json
 
 ---
 
-### 阶段 3：分级实施（以路线 A 为例）
+### 阶段 3：分级实施（三大模式一键装配脚本）
 
-#### 3.1 生成 Clash Verge Rev / Mihomo 多端口链式脚本（Tier 1）
+> 新手也可直接运行零依赖交互向导：`node scripts/claude-defender.mjs wizard`
+
+- **路线 A（本机一键装配）**：
+  - Windows：`powershell -ExecutionPolicy Bypass -File install\local-setup.ps1 -ProxiesFile .\proxies.txt`（支持 `-DryRun`）
+  - macOS / Linux：`bash install/local-setup.sh --proxies ./proxies.txt`（支持 `--dry-run`）
+  - 单独写入终端快捷命令：`node scripts/claude-defender.mjs shell-init --apply`（幂等写入 `claude1..N` / `claude-web` / `claude-audit` / `claude-gate`）
+- **路线 B（轻量化 Linux VM 客机一键装配）**：
+  - 初始化：`sudo bash install/vm-bootstrap.sh --proxy http://<宿主机网关>:7898 --tz America/New_York --enable-killswitch`（支持 `--dry-run`）
+  - 克隆防撞指纹重置：`sudo bash install/vm-reset-identity.sh --hostname dev-slot-2`（支持 `--dry-run`）
+- **路线 C（海外独立 VPS 一键装配）**：
+  - 原生住宅 VPS：`sudo bash install/vps-bootstrap.sh --mode native --enable-ufw`（支持 `--dry-run`）
+  - 云主机外挂 ISP：`sudo bash install/vps-bootstrap.sh --mode isp --proxy http://127.0.0.1:7898 --enable-ufw`
+
+#### 3.1 分步细粒度执行（路线 A 详细命令）
 
 让用户提供自己的静态住宅 ISP 列表（保存在本地临时文件 `proxies.txt`，每行一条，支持 `http://账密@IP:端口`、`socks5://账密@IP:端口`、`IP:端口:账号:密码`，**严禁提交到任何仓库**）：
 
