@@ -1,0 +1,7 @@
+proxies.txt
+Script.js
+*.bak-*
+accounts.json
+.DS_Store
+Thumbs.db
+node_modules/
